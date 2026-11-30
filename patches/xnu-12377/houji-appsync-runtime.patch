@@ -1,7 +1,7 @@
 diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -8702,6 +8702,86 @@
+@@ -8702,6 +8702,89 @@
  	native_ls_store_drop(p, scratch);
  }
  
@@ -68,13 +68,16 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 +		}
 +		printf("[appsync-runtime] library=%d/%d\n", as_lib_stage, as_lib_status);
 +	}
-+	/* houji r83: sheng runs native_cryptex_os_view + native_gestalt_cache_drop + native_ls_store_drop right
-+	 * after these mounts inside native_gpu_addon_prepare (sheng-appsync-runtime.patch tail) - the same
-+	 * combination is device-verified on sheng with the display up. The drop makes lsd rebuild its
-+	 * LaunchServices database with the union paths in place: lsd never re-registers system content on a
-+	 * later boot of the same OS build, and a database from a boot without these mounts left SpringBoard
-+	 * without its record - it aborts (r81 readback: SpringBoard corpse loop) and nobody takes the display,
-+	 * so the screen stayed on the firmware's last frame while the kernel ran headless. */
++	/* houji r84 (direction A): mirror sheng's COMPLETE addon tail - native_cryptex_os_view +
++	 * native_gestalt_cache_drop + native_ls_store_drop run right after these very mounts inside
++	 * native_gpu_addon_prepare on sheng (sheng-appsync-runtime.patch tail), and that exact combination
++	 * is device-verified on sheng with the display up. r83 (the ls drop alone) did not restore the
++	 * display: the boot stayed headless with EXC_CORPSE_NOTIFY lines near installd/ReportCrash
++	 * (docs/p11-crumb1-2026-11-30.md section 23). The cryptex view also lets lsd register what lies
++	 * behind /System/Cryptexes/OS (lsd never re-registers system content on a later boot of the same
++	 * OS build), and the gestalt drop clears the persisted MobileGestalt cache the same way. */
++	native_cryptex_os_view(p, scratch);
++	native_gestalt_cache_drop(p, scratch);
 +	native_ls_store_drop(p, scratch);
 +	printf("[appsync-runtime] ls-store status=%d\n", native_ls_store_status);
 +	houji_appsync_lib = houji_appsync_seen("/usr/lib/UniXNUAppSync.dylib");
@@ -88,7 +91,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  /* The deletable system apps (Weather, Notes, Calendar, ...) ship in the OS volume's /private/var/staged_system_apps. A restore copies
   * them into the Data volume, where SystemAppMigrator installs them during the first-boot data migration; until then only the
   * placeholders in /System/Library/AppPlaceholders exist and the widgets of those apps stay blank. The owner Data mount hides the OS
-@@ -9090,6 +9170,7 @@
+@@ -9090,6 +9173,7 @@
  	    strcmp(vfs_statfs(data_mount)->f_fstypename, "apfs")) error = EINVAL;
  	if (!error) native_owner_data_stage = 4;
  	if (!error) native_gpu_addon_prepare(p, scratch);
