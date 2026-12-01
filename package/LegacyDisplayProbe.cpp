@@ -524,12 +524,19 @@ extern "C" void native_touch_probe(void);
 // is the C _houji_backlight_start - the definition in HoujiBacklight.cpp carries matching
 // extern "C" linkage (CI 45920620688 linkage-mismatch lesson).
 void houji_backlight_start(IOService *provider);
+// r87 (2026-12-01, work/调频轮第0步_2026-12-01.md): the CPU frequency probe joins the late probe -
+// sheng_cpufreq_probe (package/CpuFreqProbe.cpp, aston's board probe adapted to the SM8650 four-domain
+// EPSS layout) maps the EPSS windows and, on sheng-cpufreq=1 (this round), only reports them through the
+// houji heartbeat IOLog lines; no EPSS register is written in mode 1. Default off (mode 0 = no maps, no
+// thread); the kernel helper sheng_cpu_idle_mach comes from the series-tail idle patches.
+void sheng_cpufreq_probe(void);
 void native_legacy_display_late_probe(void) {
     native_keystore_probe();
     native_hid_input_probe();
     sheng_buttons_probe();
     native_touch_probe();
     houji_backlight_start(IOService::getResourceService());
+    sheng_cpufreq_probe();
     IOService *display=pendingLegacyDisplay;if(!display)return;pendingLegacyDisplay=nullptr;
     native_legacy_surface_status=OSKextLoadKextWithIdentifier("com.apple.iokit.IOSurface");
     OSDictionary *matching=IOService::nameMatching("IOCoreSurfaceRoot");

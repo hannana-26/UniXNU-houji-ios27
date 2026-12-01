@@ -186,7 +186,15 @@ kernel_args = ["-v", "serial=3", "debug=0x14e", "kt_fixed_zones=120", "-no_slto_
     # takeover (r76-r84, 8/8 bad; r84 readback 463-465s and 550-559s relaunch). sheng ships the same argument permanently
     # (sheng board.toml:61/243); opi5plus.md:371 documents the identical failure without it. r86 device-verified: desktop,
     # Settings, lock screen and the backlight slider all work (r86-boot2.mp4, r86-p17-rb.mp4).
-  "no-lc=1"]
+  "no-lc=1",
+    # r87 (2026-12-01, CPU frequency round step 0, work/调频轮第0步_2026-12-01.md): sheng-cpufreq=1 = read-only mode
+    # (package/CpuFreqProbe.cpp, aston's board probe adapted to the SM8650 four-domain EPSS layout, dts/houji.dts:9778):
+    # maps the four EPSS windows + the L3 window and reports enable/state/LUT through the houji heartbeat IOLog lines;
+    # NO EPSS register is written in mode 1. Staged rollout as the approved order doc (修复顺序重议 §row 2) and the
+    # asteroids/sirius method prescribe: read the domains first, the load governor (=4) is the next round with its own
+    # thermal decision (lonzzi hit 98°C at full tilt). Same argument family sheng-cpufreq-* (aston board.toml:114-116;
+    # our board code keeps the sheng-* names, board.toml header comment).
+  "sheng-cpufreq=1"]
 
 [payload.runtime]
 tool = "scripts/build-boot-runtime.py"

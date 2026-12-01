@@ -226,11 +226,12 @@ static uint32_t path_total, path_kept;
 __attribute__((weak, visibility("hidden"))) uint64_t *native_legacy_vsync_ring;
 __attribute__((weak, visibility("hidden"))) volatile uint32_t native_legacy_vsync_count;
 enum {VsyncRing = 65536};
-// CPU frequency governor windows (CpuFreqProbe.cpp), kernel.cpufreq.bin: header "CPF1", total, kept, 0; then 32-byte records
-// {u64 microseconds, u16 voted MHz[3], u16 running MHz[3], u16 busiest CPU per mille[3], u16 flags (1 touch boost, 2 frame floor), u32 0},
-// domains 0 the A510s, 1 the A715/A710s, 2 the X3.
-struct cpufreq_rec {uint64_t abs; uint16_t vote_mhz[3], state_mhz[3], busy_pm[3]; uint16_t flags; uint32_t reserved;};
-_Static_assert(sizeof(struct cpufreq_rec) == 32, "cpufreq record");
+// CPU frequency governor windows (CpuFreqProbe.cpp), kernel.cpufreq.bin: header "CPF1", total, kept, 0; then 40-byte records
+// {u64 microseconds, u16 voted MHz[4], u16 running MHz[4], u16 busiest CPU per mille[4], u16 flags (1 touch boost, 2 frame floor), u32 0},
+// domains 0 the A520s, 1 the mid A720s, 2 the X4, 3 the high A720s (dts/houji.dts:9778; r87 raised the record from 32/3-domain
+// bytes to 40/4-domain together with package/CpuFreqProbe.cpp — the producer and this struct must stay identical).
+struct cpufreq_rec {uint64_t abs; uint16_t vote_mhz[4], state_mhz[4], busy_pm[4]; uint16_t flags; uint32_t reserved;};
+_Static_assert(sizeof(struct cpufreq_rec) == 40, "cpufreq record");
 __attribute__((weak, visibility("hidden"))) struct cpufreq_rec *native_cpufreq_ring;
 __attribute__((weak, visibility("hidden"))) volatile uint32_t native_cpufreq_count;
 enum {CpuFreqRing = 32768};

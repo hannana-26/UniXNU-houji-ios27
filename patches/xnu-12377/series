@@ -37,3 +37,12 @@ houji-appsync-runtime.patch
 # engineering trust cache and clears the platform bit of an appsync user .app main executable. NOT the aston copy (24d4c75f...,
 # an older snapshot without kern_exec.c / appsync_is_user_code). Applies clean after the runtime patch (same test tree).
 sheng-appsync-user-trust.patch
+# r87 CPU frequency round, step 0 (work/调频轮第0步_2026-12-01.md): the board CPU governor helper. zzye-sheng-cpu-idle.patch =
+# sheng's file byte-identical (sha256 95f57fb9...4da86): appends sheng_cpu_idle_mach(int cpu) to osfmk/kern/processor.c (per-CPU idle
+# in mach absolute time via recount) for board code that cannot see struct processor. aston-cpu-idle-samples.patch = aston's file
+# byte-identical (sha256 091f24bd...620e02): offline/absent CPUs return UINT64_MAX instead of 0 so the governor's
+# cpufreq_busy_per_mille (package/CpuFreqPolicy.h) can skip them. aston series order kept: zzye first, the fix after it
+# (aston patches/xnu-12377/series:2,20). Neither patch existed in this series before (checked 2026-12-01); zzzz bring-up does
+# not touch processor.c, both hunks append at the tail. CpuFreqProbe.cpp (mode 1, read-only) is their only consumer this round.
+zzye-sheng-cpu-idle.patch
+aston-cpu-idle-samples.patch

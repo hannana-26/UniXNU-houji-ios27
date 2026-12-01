@@ -471,6 +471,15 @@ compile_cpp(touch_source, OUT / 'TouchProbe.o', extra=('-Wno-missing-field-initi
 # explicit for the mk assertion). Plain POD statics only: no mod_init_func surgery needed.
 backlight_source = ROOT / 'kits/sheng/HoujiBacklight.cpp'
 compile_cpp(backlight_source, OUT / 'HoujiBacklight.o')
+# r87 (2026-12-01) CPU frequency round, step 0: CpuFreqProbe joins the group - aston's board probe (device-proven on the
+# same iOS 27.0.1-24A446 profile, SM8550) adapted to the SM8650 four-domain EPSS layout (dts/houji.dts:9778) with the
+# houji logfs heartbeat (work/调频轮第0步_2026-12-01.md). This round passes sheng-cpufreq=1 only (read-only: the probe maps
+# the EPSS windows and reports them; it writes no register until a later round turns the governor on). Its kernel-side
+# helper sheng_cpu_idle_mach comes from patches/xnu-12377/zzye-sheng-cpu-idle.patch + aston-cpu-idle-samples.patch (series
+# tail). Plain POD statics, no mod_init_func surgery. The mk87 packaging asserts the sheng_cpufreq_probe /
+# sheng_cpu_idle_mach symbols exist in the built kernel (dby-w09 weak-no-op lesson).
+cpufreq_source = ROOT / 'kits/sheng/CpuFreqProbe.cpp'
+compile_cpp(cpufreq_source, OUT / 'CpuFreqProbe.o')
 
 hid_raw = (OUT / 'NativeHidInput.o').read_bytes()
 
