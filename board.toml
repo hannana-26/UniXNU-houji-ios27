@@ -178,7 +178,15 @@ kernel_args = ["-v", "serial=3", "debug=0x14e", "kt_fixed_zones=120", "-no_slto_
     # scripts/appsync/BacklightMode.m: in backboardd only, BrightnessSystemInternal initBLControl: mode 3 (VMBLControl, the
     # virtual-machine backlight that drops every request because ADT vmm-present=1 = IsVirtualDevice) becomes 1 (physical).
     # vmm-present stays (AMFI and many frameworks need it): aston.md:314. appsync=0 disables mounts and registration.
-  "appsync=1"]
+  "appsync=1",
+    # r86 (2026-12-01, P11 fix): no-lc=1 clears the AMFI launch-constraint gate (mac_proc_check_launch_constraints returns 0,
+    # zzyc-owner-skip-launch-constraints.patch, security/mac_process.c:910). The AppSync adapter's re-signed copies of
+    # installd/backboardd/SpringBoard carry an owner trust-cache entry whose constraint category is not the platform one, so AMFI
+    # killed every exec with "Launch Constraint Violation (enforcing)" - backboardd corpse loop, SpringBoard refused, no display
+    # takeover (r76-r84, 8/8 bad; r84 readback 463-465s and 550-559s relaunch). sheng ships the same argument permanently
+    # (sheng board.toml:61/243); opi5plus.md:371 documents the identical failure without it. r86 device-verified: desktop,
+    # Settings, lock screen and the backlight slider all work (r86-boot2.mp4, r86-p17-rb.mp4).
+  "no-lc=1"]
 
 [payload.runtime]
 tool = "scripts/build-boot-runtime.py"
