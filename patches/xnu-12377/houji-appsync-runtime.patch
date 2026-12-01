@@ -1,7 +1,7 @@
 diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -8702,6 +8702,89 @@
+@@ -8702,6 +8702,94 @@
  	native_ls_store_drop(p, scratch);
  }
  
@@ -43,17 +43,22 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 +		    as_lib_point, sizeof(as_lib_point), "/usr/lib/dyld", "/usr/lib/UniXNUAppSync.dylib",
 +		    &as_lib_stage, &as_lib_status);
 +		if (as_lib_stage == 5 && !as_lib_status) {
-+			static const char as_exec_source[] = "/private/var/ngpu/appsync/libexec", as_exec_point[] = "/usr/libexec";
-+			static const char as_helper_source[] = "/private/var/ngpu/appsync/helper";
+++			static const char as_helper_source[] = "/private/var/ngpu/appsync/helper";
 +			static const char as_helper_point[] = "/System/Library/PrivateFrameworks/MobileInstallation.framework/XPCServices/"
 +			    "com.apple.MobileInstallationHelperService.xpc";
 +			/* Above SpringBoard.app, not on it: LaunchServices refuses a mount root as a bundle, and SpringBoard aborts without its record. */
 +			static const char as_sb_source[] = "/private/var/ngpu/appsync/coreservices";
 +			static const char as_sb_point[] = "/System/Library/CoreServices";
-+			static volatile int as_exec_stage, as_exec_status, as_helper_stage, as_helper_status, as_sb_stage, as_sb_status;
-+			native_gpu_addon_mount(p, scratch, 0x600, as_exec_source, sizeof(as_exec_source),
-+			    as_exec_point, sizeof(as_exec_point), "/usr/libexec/launchd_cache_loader", "/usr/libexec/unixnu-appinst",
-+			    &as_exec_stage, &as_exec_status);
++			static volatile int as_helper_stage, as_helper_status, as_sb_stage, as_sb_status;
+++			/* houji r85 (direction B): the libexec mount, which replaced installd and backboardd with the addon's
++			 * re-signed copies, is skipped on purpose. r84's readback (new run 7e979bbe, kernel 463-465s) shows
++			 * backboardd[416] dying in a corpse crash loop and SpringBoard[417] killed at exec by "AMFI: Launch
++			 * Constraint Violation (enforcing)" - the replaced display-chain binaries are not accepted
++			 * (docs/p11-crumb1-2026-11-30.md section 26). One variable vs r84: the addon's /usr/libexec copies
++			 * (unixnu-appinst, installd, backboardd) now stay in /private/var/ngpu and the system keeps its own
++			 * /usr/libexec binaries; the injection chain is therefore inactive (this round diagnoses the display
++			 * blocker, it does not restore backlight). */
++			printf("[appsync-runtime] libexec-replacement=off (r85 direction B)\n");
 +			native_gpu_addon_mount(p, scratch, 0x600, as_helper_source, sizeof(as_helper_source),
 +			    as_helper_point, sizeof(as_helper_point),
 +			    "/System/Library/PrivateFrameworks/MobileInstallation.framework/XPCServices/"
@@ -63,8 +68,8 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 +			native_gpu_addon_mount(p, scratch, 0x600, as_sb_source, sizeof(as_sb_source),
 +			    as_sb_point, sizeof(as_sb_point), "/System/Library/CoreServices/SystemVersion.plist",
 +			    "/System/Library/CoreServices/SpringBoard.app/UniXNUAppSync.runtime", &as_sb_stage, &as_sb_status);
-+			printf("[appsync-runtime] installd=%d/%d helper=%d/%d SpringBoard=%d/%d\n",
-+			    as_exec_stage, as_exec_status, as_helper_stage, as_helper_status, as_sb_stage, as_sb_status);
++			printf("[appsync-runtime] helper=%d/%d SpringBoard=%d/%d\n",
++			    as_helper_stage, as_helper_status, as_sb_stage, as_sb_status);
 +		}
 +		printf("[appsync-runtime] library=%d/%d\n", as_lib_stage, as_lib_status);
 +	}
@@ -91,7 +96,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
  /* The deletable system apps (Weather, Notes, Calendar, ...) ship in the OS volume's /private/var/staged_system_apps. A restore copies
   * them into the Data volume, where SystemAppMigrator installs them during the first-boot data migration; until then only the
   * placeholders in /System/Library/AppPlaceholders exist and the widgets of those apps stay blank. The owner Data mount hides the OS
-@@ -9090,6 +9173,7 @@
+@@ -9090,6 +9178,7 @@
  	    strcmp(vfs_statfs(data_mount)->f_fstypename, "apfs")) error = EINVAL;
  	if (!error) native_owner_data_stage = 4;
  	if (!error) native_gpu_addon_prepare(p, scratch);
