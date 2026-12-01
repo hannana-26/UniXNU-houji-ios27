@@ -43,14 +43,14 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 +		    as_lib_point, sizeof(as_lib_point), "/usr/lib/dyld", "/usr/lib/UniXNUAppSync.dylib",
 +		    &as_lib_stage, &as_lib_status);
 +		if (as_lib_stage == 5 && !as_lib_status) {
-++			static const char as_helper_source[] = "/private/var/ngpu/appsync/helper";
++			static const char as_helper_source[] = "/private/var/ngpu/appsync/helper";
 +			static const char as_helper_point[] = "/System/Library/PrivateFrameworks/MobileInstallation.framework/XPCServices/"
 +			    "com.apple.MobileInstallationHelperService.xpc";
 +			/* Above SpringBoard.app, not on it: LaunchServices refuses a mount root as a bundle, and SpringBoard aborts without its record. */
 +			static const char as_sb_source[] = "/private/var/ngpu/appsync/coreservices";
 +			static const char as_sb_point[] = "/System/Library/CoreServices";
 +			static volatile int as_helper_stage, as_helper_status, as_sb_stage, as_sb_status;
-++			/* houji r85 (direction B): the libexec mount, which replaced installd and backboardd with the addon's
++			/* houji r85 (direction B): the libexec mount, which replaced installd and backboardd with the addon's
 +			 * re-signed copies, is skipped on purpose. r84's readback (new run 7e979bbe, kernel 463-465s) shows
 +			 * backboardd[416] dying in a corpse crash loop and SpringBoard[417] killed at exec by "AMFI: Launch
 +			 * Constraint Violation (enforcing)" - the replaced display-chain binaries are not accepted
