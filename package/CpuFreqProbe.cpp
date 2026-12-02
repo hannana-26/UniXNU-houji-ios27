@@ -36,12 +36,11 @@
 // Frame floor: GPU submits (native_adreno_method_stats, weak) in 2 of the last 4 windows keep every domain at or above
 // sheng-cpufreq-frame-pct (default 60) % of its highest level for sheng-cpufreq-frame-ms (default 300, 0 = off). Without the Adreno
 // driver the weak symbol never binds and the floor stays off — no GPU on this board yet (excluded with reason, porting record).
-// houji readback (r87, the r73 lesson): the [clocks]/[cpu gov] rows BootLog.c composes go into the sheng-log diagnostic window,
-// which the houji logfs reader cannot read. The heartbeat thread below therefore calls sheng_cpufreq_poll() every 10 s and prints
-// the four domains, the L3 and a per-core busy line with IOLog — the same logfs channel as HOUJI TOUCH / HOUJI BACKLIGHT. The
-// per-core line also closes the r73 leftover (8-core per-core counters; ArmCpu.cpp:47 carries no idle-stats symbols for BootLog's
-// [idle] row). The heartbeat reports the raw LUT top (turbo rows included, pickLevel turboMatters=false) so the numbers can be
-// cross-checked against nian0114's caps; the votes themselves stay non-turbo as designed.
+// houji readback: BootLog's [clocks]/[cpu gov] rows go to the sheng-log diagnostic window, not the houji logfs reader.
+// The reader consumes the printf stream (docs/handoff-2026-11-26.md); do not use IOLog here. The heartbeat prints stage
+// markers before MMIO reads so a blocked EPSS access is distinguishable from a thread that never started.
+// It reports four domains, L3 and per-core busy shares. The raw LUT top (turbo rows included) can be compared with
+// nian0114's caps; mode 1 remains read-only and writes no EPSS register.
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
@@ -377,11 +376,10 @@ void governorThread(void *, wait_result_t) {
     }
 }
 
-// houji heartbeat (any mode >= 1): refresh the row/votes and print the domains, the L3 and the per-core busy shares with
-// IOLog — the only channel the houji logfs reader can read (the [clocks] rows go into the sheng-log diagnostic window,
-// unreadable here; r73 lesson). The per-core line is the r73 leftover evidence (8 cores actually running).
+// The first printf precedes every EPSS MMIO access: if a register read wedges, the stage boundary is retained in logfs.
 void houjiHeartbeatThread(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "houji-cpufreq-hb");
+    printf("HOUJI CPUFREQ: thread-start mode=%u\n", gMode);
     uint64_t lastIdle[kCpus] = {}, lastT = mach_absolute_time();
     for (unsigned c = 0; c < kCpus; ++c) lastIdle[c] = sheng_cpu_idle_mach((int)c);
     char row[192];
@@ -389,29 +387,35 @@ void houjiHeartbeatThread(void *, wait_result_t) {
         IOSleep(10000);
         const uint64_t t = mach_absolute_time(), dt = t - lastT;
         lastT = t;
+        printf("HOUJI CPUFREQ: heartbeat-begin\n");
         sheng_cpufreq_poll();   // row refresh; first-enable votes (modes 2/3) happen here
+        printf("HOUJI CPUFREQ: poll-returned\n");
         IOLockLock(gLock);
         for (unsigned d = 0; d < 4; ++d) {
             Window &w = gDomain[d];
-            if (!w.va) {IOLog("HOUJI CPUFREQ d%u: nomap\n", d); continue;}
+            if (!w.va) {printf("HOUJI CPUFREQ d%u: nomap\n", d); continue;}
+            printf("HOUJI CPUFREQ: d%u-enable-read-begin\n", d);
             const uint32_t enable = rd32(w.va, kRegEnable) & 1;
+            printf("HOUJI CPUFREQ: d%u-enable-read-done value=%u\n", d, enable);
             const uint32_t stateKHz = (rd32(w.va, kRegDomainState) & 0xff) * kXoKHz;
+            printf("HOUJI CPUFREQ: d%u-state-read-done\n", d);
             uint32_t rows = 0, topKHz = 0;
-            pickLevel(w.va, false, &topKHz, &rows);   // raw LUT facts (turbo rows included) for the caps cross-check
+            pickLevel(w.va, false, &topKHz, &rows);
             if (w.voted >= 0)
                 snprintf(row, sizeof row, "HOUJI CPUFREQ d%u: e%u rows=%u top=%ukHz state=%ukHz vote=%d@%ukHz pre=%ukHz",
                          d, enable, rows, topKHz, stateKHz, w.voted, w.votedKHz, w.preKHz);
             else
                 snprintf(row, sizeof row, "HOUJI CPUFREQ d%u: e%u rows=%u top=%ukHz state=%ukHz p%u",
                          d, enable, rows, topKHz, stateKHz, rd32(w.va, kRegPerfState));
-            IOLog("%s\n", row);
+            printf("%s\n", row);
         }
         if (gL3.va) {
+            printf("HOUJI CPUFREQ: l3-read-begin\n");
             if (gL3.voted >= 0)
                 snprintf(row, sizeof row, "HOUJI CPUFREQ L3: e%u vote=%d@%ukHz", rd32(gL3.va, kRegEnable) & 1, gL3.voted, gL3.votedKHz);
             else
                 snprintf(row, sizeof row, "HOUJI CPUFREQ L3: e%u", rd32(gL3.va, kRegEnable) & 1);
-            IOLog("%s\n", row);
+            printf("%s\n", row);
         }
         IOLockUnlock(gLock);
         uint64_t busy[kCpus];
@@ -423,7 +427,7 @@ void houjiHeartbeatThread(void *, wait_result_t) {
         snprintf(row, sizeof row, "HOUJI CPU LOAD: c0=%llu c1=%llu c2=%llu c3=%llu c4=%llu c5=%llu c6=%llu c7=%llu busy-permille",
                  (unsigned long long)busy[0], (unsigned long long)busy[1], (unsigned long long)busy[2], (unsigned long long)busy[3],
                  (unsigned long long)busy[4], (unsigned long long)busy[5], (unsigned long long)busy[6], (unsigned long long)busy[7]);
-        IOLog("%s\n", row);
+        printf("%s\n", row);
     }
 }
 }
@@ -444,7 +448,8 @@ extern "C" void sheng_cpufreq_poll(void) {
 
 extern "C" void sheng_cpufreq_probe(void) {
     unsigned mode = 0, capMHz = 0, minMHz = 0, boostMs = 1000, frameMs = 300, framePct = 60;
-    PE_parse_boot_argn("sheng-cpufreq", &mode, sizeof(mode));
+    printf("HOUJI CPUFREQ: probe-entry\n");
+    const int modeParsed = PE_parse_boot_argn("sheng-cpufreq", &mode, sizeof(mode));
     PE_parse_boot_argn("sheng-cpufreq-cap", &capMHz, sizeof(capMHz));
     PE_parse_boot_argn("sheng-cpufreq-min", &minMHz, sizeof(minMHz));
     PE_parse_boot_argn("sheng-cpufreq-boost-ms", &boostMs, sizeof(boostMs));
@@ -459,17 +464,26 @@ extern "C" void sheng_cpufreq_probe(void) {
     PE_parse_boot_argn("sheng-cpufreq-l3", &gL3Mode, sizeof(gL3Mode));
     if (gPFloorPct > 100) gPFloorPct = 100;
     if (gHispeedPct > 100) gHispeedPct = 100;
-    if (!mode || gLock) return;
+    printf("HOUJI CPUFREQ: args parsed=%d mode=%u cap=%u min=%u\n", modeParsed, mode, capMHz, minMHz);
+    if (!mode || gLock) {printf("HOUJI CPUFREQ: probe-skip mode=%u lock=%u\n", mode, gLock != nullptr); return;}
     gLock = IOLockAlloc();
-    if (!gLock) return;
+    if (!gLock) {printf("HOUJI CPUFREQ: lock-alloc-failed\n"); return;}
+    printf("HOUJI CPUFREQ: lock-ready\n");
     native_cpufreq_stage = 1;
     gCapKHz = capMHz * 1000;
-    for (unsigned d = 0; d < 4; ++d) mapWindow(gDomain[d], kDomainBase[d]);
-    if (mode >= 3) mapWindow(gL3, kL3Base);
+    for (unsigned d = 0; d < 4; ++d) {
+        const bool mapped = mapWindow(gDomain[d], kDomainBase[d]);
+        printf("HOUJI CPUFREQ: map d%u=%u\n", d, mapped);
+    }
+    if (mode >= 3) printf("HOUJI CPUFREQ: map l3=%u\n", mapWindow(gL3, kL3Base));
     gMode = mode;
-    sheng_cpufreq_poll();
+    // Do not poll synchronously here: sheng_cpufreq_poll() performs EPSS MMIO reads and can
+    // block on an unpowered window before the heartbeat thread has emitted diagnostics. The
+    // heartbeat owns the first poll, after its thread-start marker is in the printf stream.
     thread_t thread = nullptr;
-    if (kernel_thread_start(houjiHeartbeatThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+    const kern_return_t hbResult = kernel_thread_start(houjiHeartbeatThread, nullptr, &thread);
+    printf("HOUJI CPUFREQ: thread-create kr=%d thread-valid=%u\n", hbResult, thread != nullptr);
+    if (hbResult == KERN_SUCCESS) thread_deallocate(thread);
     if (mode >= 4) {
         thread = nullptr;
         if (kernel_thread_start(governorThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
