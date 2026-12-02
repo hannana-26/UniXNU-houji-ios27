@@ -563,7 +563,7 @@ print(f'HID: {len(hid_bindings)} original IOHIDDevice bindings, vtables {hid_vta
 archive = OUT / 'libNativeLegacyDisplay.late.a'
 archive.unlink(missing_ok=True)
 run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'original-addresses.o', OUT / 'LegacyDisplayProbe.o', OUT / 'LegacyDisplaySupport27.o', OUT / 'HoujiDisplayStandins.o', gop_late,
-     OUT / 'KeyStoreProbe.o', keyevents_late] + input_objects)
+     OUT / 'KeyStoreProbe.o', keyevents_late] + input_objects + [OUT / 'CpuFreqProbe.o'])   # r87: probe compiled at :482 must be archived too, else the LegacyDisplayProbe call site links undefined (_sheng_cpufreq_probe, CI 46790161615)
 
 sources = [ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp', ROOT / 'drivers/GopFramebuffer/NativeLegacyRequest.h',
            ROOT / 'drivers/GopFramebuffer/NativeGOPPresenter.cpp', ROOT / 'drivers/GopFramebuffer/NativeGOPWire.h',
@@ -571,6 +571,7 @@ sources = [ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp', ROOT / 'driv
            ROOT / 'drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp', hid_source, buttons_source, hid_probe_source,
            touch_source,
            backlight_source,
+           cpufreq_source,
            HID_PATH, ABI_PATH]
 
 
