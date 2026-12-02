@@ -71,6 +71,10 @@ volatile uint32_t native_cpufreq_count;
 extern volatile uint32_t native_adreno_method_stats[20][4] __attribute__((weak_import));
 extern volatile uint32_t native_hid_input_events[8] __attribute__((weak_import));
 uint64_t sheng_cpu_idle_mach(int cpu);
+// Defined below, outside the anonymous namespace; the heartbeat thread (this TU) calls it before the definition site, so
+// it needs a prototype here (r87 CI: "use of undeclared identifier 'sheng_cpufreq_poll'" — the r85 declared-before-use
+// lesson applied to this file's own compile, not just the patch tree).
+void sheng_cpufreq_poll(void);
 }
 static_assert(sizeof(native_cpufreq_rec) == 40, "cpufreq record");
 enum {kCpuFreqRing = 32768};   // BootDiagExport.c CpuFreqRing
