@@ -69,6 +69,12 @@ schema_version = 1
 # clang18 ASan/UBSan 5 PASS reports: 3 Ops failures preserve dirty/unflushed and latch
 # error with sync scope retired; success clears dirty; manual inflight model blocks close.
 # close after existing failure preserves failure; first failure during final close not tested.
+# R6 isolated start-candidate-r6: post-base-start failure calls explicit base stop;
+# startAttempted prevents retry/reallocation; free releases partial big seed by ownership,
+# not isBig success flag. Original failed partial imports could leak arrays/pages.
+# Full start/free extraction, actual SeedDisk/SparseDisk, clang18 ASan/UBSan 33 cases PASS.
+# closeLifecycle/base/registry/locks/hash are shims; no concurrent lifecycle, full TU,
+# target, private flush or DMA evidence. Candidate remains outside production.
 # 2026-12-03 全面审计当前索引（文档修正，不是新硬件验收）：
 # 出货r86；r88仅CPUFREQ mode1诊断。Stage A为未提交/未验收源码草稿，
 # 静态脚本、WSL聚合和实际worker mock ASan/UBSan通过，目标编译/设备读数未验证。
