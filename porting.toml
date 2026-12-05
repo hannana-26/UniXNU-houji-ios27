@@ -57,6 +57,18 @@ schema_version = 1
 # and repeated close with bitLock precondition. Fixed call ownership and host API shim only;
 # full stop/attach/free, XNU scheduler, target ABI and W8 remain unqualified.
 # Earlier local harness compile/fixture failures retained; not production source failures.
+# R5 isolated lifecycle candidate d14bdb7fd3323a5b12201f9f801e437dab6fa933564be4e4b0bd93d6cca12d58:
+# gate closing/attach serialization/sync scopes; attempt-03 clang18 pthread ASan/UBSan 6 cases PASS.
+# Only actual close/sync/timer plus attach admission prefix tested; init is a shim.
+# No full stop/free/start, completion/provider lifetime, private flush, DMA or target proof.
+# NativeUfs dirty flush remains no-op; coordinator scope covers sync only, not bitmap writes.
+# R5 private-flush and lifetime source audit in workspace; candidate NOT production-installed.
+# Review: IOService.h:669 requires super::stop after successful super::start then failure;
+# candidate still has unbalanced exits. Null-lock close fixture is NOT actual failed-start/free.
+# R5 lifecycle-errors-r5/attempt-01: real extracted flushStore + PersistOverlay.flush,
+# clang18 ASan/UBSan 5 PASS reports: 3 Ops failures preserve dirty/unflushed and latch
+# error with sync scope retired; success clears dirty; manual inflight model blocks close.
+# close after existing failure preserves failure; first failure during final close not tested.
 # 2026-12-03 全面审计当前索引（文档修正，不是新硬件验收）：
 # 出货r86；r88仅CPUFREQ mode1诊断。Stage A为未提交/未验收源码草稿，
 # 静态脚本、WSL聚合和实际worker mock ASan/UBSan通过，目标编译/设备读数未验证。
