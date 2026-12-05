@@ -1746,7 +1746,7 @@ extern "C" int native_ufs_log_sync (void)
 static IOLock *gFreezeGateLock;
 static uint32_t gFreezeGateIrqAbort;
 static const uint64_t gFreezeGateEpoch = 1;
-static alignas (64) uint8_t gFreezeCoreStorage[2048];
+alignas (64) static uint8_t gFreezeCoreStorage[2048];
 // Readiness is published by gFreezePublication, not a racy bool.
 
 static void freezeGatePlatformLock (void *) { IOLockLock (gFreezeGateLock); }
