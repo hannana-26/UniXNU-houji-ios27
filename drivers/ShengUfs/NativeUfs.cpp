@@ -2008,7 +2008,10 @@ extern "C" int native_ufs_block_authenticates (IOService *provider, const char *
   if (!block) {
     return -1;
   }
-  return block->authenticatesVolume (uuid, digest) ? 1 : 0;
+  OSSafeRetain (block);
+  bool ok = block->authenticatesVolume (uuid, digest);
+  OSSafeRelease (block);
+  return ok ? 1 : 0;
 }
 #endif
 
