@@ -48,6 +48,15 @@ schema_version = 1
 # clang18 ASan/UBSan Werror 6/6 deterministic shim cases PASS (timer-candidate-test-01).
 # Candidate gates rearm/callback via bitLock and loops cancel_wait outside driver locks.
 # NOT installed in component or production; no full stop/free/attach concurrency or target proof.
+# Round4 independent review: DO NOT MERGE; prior arm test omitted bitLock precondition.
+# Lifecycle design requires gate close/attach serialization/stable timer publication,
+# counted sync scopes, callback join without driver locks, explicit completion reentrancy.
+# work/gpu-r10/W8-LIFECYCLE-DESIGN-R4.md is design only, not W8 implementation.
+# R4 threaded attempt-05: clang18 pthread Werror ASan/UBSan exit0; extracted candidate
+# timer methods exercise due-before-close waiting, pending+running loop join, closed rearm
+# and repeated close with bitLock precondition. Fixed call ownership and host API shim only;
+# full stop/attach/free, XNU scheduler, target ABI and W8 remain unqualified.
+# Earlier local harness compile/fixture failures retained; not production source failures.
 # 2026-12-03 全面审计当前索引（文档修正，不是新硬件验收）：
 # 出货r86；r88仅CPUFREQ mode1诊断。Stage A为未提交/未验收源码草稿，
 # 静态脚本、WSL聚合和实际worker mock ASan/UBSan通过，目标编译/设备读数未验证。
