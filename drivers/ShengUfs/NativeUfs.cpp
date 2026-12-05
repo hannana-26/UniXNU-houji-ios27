@@ -46,35 +46,56 @@ extern const uint8_t verified_root_key[];
 // build-script change is needed. freeze_adapter.h must stay at global scope: RootCommands.h, which is included
 // inside the transport namespace below and calls the gf_* entry points, must never include it itself (that
 // would give the protocol symbols internal linkage and break the link).
-// Optional plain-IRQ detection rides ml_at_interrupt_context; the xnu-hooks probe pinned the symbol but the
-// production TU header path is unproven, so draft A ships with the define unset (gHostPanic-only point check,
-// compile-safe). Flip FREEZE_GATE_HAVE_ML_IRQ on after the next CI compile confirms the declaration's header.
-#if defined(__has_include)
-#if __has_include(<kern/machine.h>)
-#include <kern/machine.h>
-#endif
-#endif
+// Pinned XNU arm/machine_routines.h declares ml_at_interrupt_context without
+// XNU_KERNEL_PRIVATE. Use the real declaration, never a default-false IRQ stub.
+// Target compilation/link/arm64e qualification remains outstanding.
+#include <machine/machine_routines.h>
 #include "freeze_adapter.h"
 #include "platform_atomic.cpp"
 #include "freeze_adapter.cpp"
 
-// Gate state shared with the RootCommands.h wiring below (single TU). Uninitialized (gFreezeGateCore == 0) the
-// gate helper returns GF_CONTEXT and every caller takes the legacy path, so behavior is unchanged until
-// native_ufs_freeze_arm brings the protocol up. The gate lives only at the write/sync throat (round7); reads
-// and the panic channel stay outside it.
+// Process-lifetime storage: no unload, reset, or reinitialization contract.
+// Entry CAS and closure share one word; Ready follows closed + zero legacy users.
+// This closes these write/sync legacy entries, NOT reads, all writers, or DMA.
+#include "FreezeOwnership.h"
+#include "FreezeEntry.h"
+enum FreezePublication : uint32_t { FreezeUnarmed, FreezeBuilding, FreezeReady, FreezeFailed };
+static uint32_t gFreezePublication = FreezeUnarmed;
 static gf_core *gFreezeGateCore = nullptr;
-static volatile uint64_t gFreezeGateCoordinator = 0;
-static volatile bool gFreezeGatePrivate = false;
-
-// GF_OK + *op = admitted; GF_CLOSED/GF_BUSY = the freeze forbids new work; GF_CONTEXT = no protocol on this
-// path (panic/IRQ context per the r6 platform hook, trusted coordinator reentry, or gate not armed): callers
-// take the legacy path without protocol bookkeeping.
-static gf_result freezeGateAdmit (gf_operation *op)
+static uint64_t gFreezeGateCoordinator = 0;
+static gf_coordinator_sink gFreezePrivateSink = {};
+// First non-IRQ panic caller owns the compatibility log channel for this lifetime.
+static uint64_t gFreezePanicLogOwner = 0;
+static uint8_t freezeGatePlatformIsIrqOrPanic (void *);
+enum FreezeCall { FreezeOrdinary, FreezeLogWrite, FreezeLogSync };
+enum FreezePath { FreezeReject, FreezeTracked, FreezeLegacyUnarmed, FreezeLegacyPanic, FreezePrivate };
+static bool freezePanicCallValid (FreezeCall, uint64_t, uint32_t);
+static FreezePath freezeGatePath (FreezeLegacyEntry &entry, FreezeCall call, uint64_t lba, uint32_t blocks)
 {
-  if (!gFreezeGateCore) return GF_CONTEXT;
-  if (gFreezeGatePrivate && gFreezeGateCoordinator &&
-      gFreezeGateCoordinator == (uint64_t) thread_tid (current_thread ())) return GF_CONTEXT;
-  return gf_admit (gFreezeGateCore, op);
+  if (ml_at_interrupt_context ()) return FreezeReject;
+  // Entry registration precedes every legacy path selection. A stale Unarmed
+  // reader either registered before close (which sees its count) or loses CAS.
+  const uint32_t published = __atomic_load_n (&gFreezePublication, __ATOMIC_SEQ_CST);
+  if (published == FreezeUnarmed) {
+    if (!entry.enter ()) return FreezeReject;
+    if (freezeGatePlatformIsIrqOrPanic (nullptr))
+      return freezePanicCallValid (call, lba, blocks) ? FreezeLegacyPanic : FreezeReject;
+    return FreezeLegacyUnarmed;
+  }
+  if (published != FreezeReady) return FreezeReject;
+  // Activation permanently closes the lifetime legacy barrier. Never reopen it
+  // for panic logging: losing late panic logs is safer than bypassing closure.
+  if (freezeGatePlatformIsIrqOrPanic (nullptr)) return FreezeReject;
+  const uint64_t owner = __atomic_load_n (&gFreezeGateCoordinator, __ATOMIC_SEQ_CST);
+  if (owner && owner == (uint64_t) thread_tid (current_thread ()))
+    return gf_coordinator_validate (gFreezeGateCore, gFreezePrivateSink) == GF_OK ? FreezePrivate : FreezeReject;
+  return FreezeTracked;
+}
+static bool freezeGatePrivateValid ()
+{
+  return __atomic_load_n (&gFreezeGateCoordinator, __ATOMIC_SEQ_CST) ==
+           (uint64_t) thread_tid (current_thread ()) &&
+         gf_coordinator_validate (gFreezeGateCore, gFreezePrivateSink) == GF_OK;
 }
 
 static UfsRootDiagnostics gRootDiagnostic;
@@ -1667,12 +1688,23 @@ extern "C" int native_ufs_log_open (uint64_t *firstLba, uint64_t *blocks, const 
   return ok;
 }
 
+static bool freezePanicCallValid (FreezeCall call, uint64_t lba, uint32_t blocks)
+{
+  if (ml_at_interrupt_context () || !__atomic_load_n (&gHostPanic, __ATOMIC_SEQ_CST)) return false;
+  const uint64_t owner = __atomic_load_n (&gFreezePanicLogOwner, __ATOMIC_SEQ_CST);
+  if (!owner || owner != (uint64_t) thread_tid (current_thread ()) || !gLogRegionBlocks) return false;
+  if (call == FreezeLogSync) return blocks == 0;
+  // hostLogOpen includes export; panic compatibility deliberately does NOT.
+  return call == FreezeLogWrite && blocks && lba >= gLogRegionFirst &&
+         lba - gLogRegionFirst < gLogRegionBlocks && blocks <= gLogRegionBlocks - (lba - gLogRegionFirst);
+}
+
 extern "C" int native_ufs_log_write (uint64_t rel, uint32_t blocks, const void *src)
 {
   if (!gLogRegionBlocks || !src || !blocks || rel >= gLogRegionBlocks || blocks > gLogRegionBlocks - rel) return 0;
   while (blocks) {
     uint32_t chunk = blocks > kDataMax / 4096 ? static_cast<uint32_t> (kDataMax / 4096) : blocks;
-    if (hostWrite4k (0, gLogRegionFirst + rel, chunk, src) != kIOReturnSuccess) return 0;
+    if (hostWrite4k (0, gLogRegionFirst + rel, chunk, src, false, FreezeLogWrite) != kIOReturnSuccess) return 0;
     src = static_cast<const uint8_t *> (src) + chunk * 4096ULL;
     rel += chunk;
     blocks -= chunk;
@@ -1699,48 +1731,52 @@ extern "C" int native_ufs_export_write (uint64_t rel, uint32_t blocks, const voi
 
 extern "C" int native_ufs_log_sync (void)
 {
-  return gLogRegionBlocks && hostSyncCache () == kIOReturnSuccess;
+  // SCSI sync is whole-LUN, not a log-only durable-flush authorization receipt.
+  return gLogRegionBlocks && hostSyncCache (FreezeLogSync) == kIOReturnSuccess;
 }
 
 // ---- Freeze/quiet gate control (round94 draft; design = work/gpu-freeze-production-r1/DESIGN.md W6/W7) ----
-// Draft A participants = 1 (the host command layer). The RamBlock overlay dirty flush is NOT coordinator-driven
-// in this draft: CLOSING rejects new medium writes at the throat (the RamBlock idle-timer flush records its own
-// NotReady), and FROZEN-ACK guarantees the command layer is quiet and every issued write reached the medium
-// (final SYNCHRONIZE CACHE). Wiring the RamBlock participant is a later round; the epoch stays fixed. The
+// Draft participants = 1 (host command layer only); gf_init remains disabled.
+// RamBlock dirty flush is not coordinator-driven; no all-writer drain, physical
+// DMA retirement, authorized consumer, or durable FROZEN-ACK is established.
+// Write/sync entry closure is NOT those guarantees. The epoch stays fixed. The
 // global abort latch below is the freeze-abort signal only; panic-context rejection rides gHostPanic inside
 // the r6 context hook, never the latch (a latched abort must not make ordinary threads look like panic
 // threads, or every later command would bypass protocol bookkeeping forever).
 static IOLock *gFreezeGateLock;
-static volatile bool gFreezeGateIrqAbort;
+static uint32_t gFreezeGateIrqAbort;
 static const uint64_t gFreezeGateEpoch = 1;
 static alignas (64) uint8_t gFreezeCoreStorage[2048];
-static bool gFreezeCoreReady;
+// Readiness is published by gFreezePublication, not a racy bool.
 
 static void freezeGatePlatformLock (void *) { IOLockLock (gFreezeGateLock); }
 static void freezeGatePlatformUnlock (void *) { IOLockUnlock (gFreezeGateLock); }
-static void freezeGatePlatformLatch (void *) { gFreezeGateIrqAbort = true; }
-static uint8_t freezeGatePlatformLatchRead (void *) { return gFreezeGateIrqAbort ? 1U : 0U; }
+static void freezeGatePlatformLatch (void *) { __atomic_store_n (&gFreezeGateIrqAbort, 1U, __ATOMIC_SEQ_CST); }
+static uint8_t freezeGatePlatformLatchRead (void *) { return __atomic_load_n (&gFreezeGateIrqAbort, __ATOMIC_SEQ_CST) ? 1U : 0U; }
 static uint8_t freezeGatePlatformIsIrqOrPanic (void *)
 {
-#ifdef FREEZE_GATE_HAVE_ML_IRQ
-  return (gHostPanic || ml_at_interrupt_context ()) ? 1U : 0U;
-#else
-  return gHostPanic ? 1U : 0U;
-#endif
+  return (__atomic_load_n (&gHostPanic, __ATOMIC_SEQ_CST) || ml_at_interrupt_context ()) ? 1U : 0U;
 }
 static uint64_t freezeGatePlatformThreadCookie (void *) { return (uint64_t) thread_tid (current_thread ()); }
 
-// One-time lazy init on a normal thread; bring-up is single-threaded before any concurrent I/O consumer
-// (round9), so the claimed/ready pair below never races in practice. No reinit: GF_NOT_READY afterwards.
+// Closure linearizes at fetch_or in closeAndQuiescent: no later legacy CAS
+// can succeed, and every earlier successful registration remains counted until
+// its unlock/ownership cleanup completes. Busy is permanent closure + retry,
+// never a wait/reopen. Only the publication CAS winner initializes the core.
 static gf_result freezeGateEnsure (void)
 {
-  static bool claimed = false;
-  if (gFreezeCoreReady) return GF_OK;
-  if (claimed) return GF_NOT_READY;
-  claimed = true;
+  // Reject before closure/allocation: a panic/IRQ caller must not initialize or
+  // close cold legacy logging as an incidental effect of querying activation.
+  if (freezeGatePlatformIsIrqOrPanic (nullptr)) return GF_CONTEXT;
+  if (!FreezeLegacyEntry::closeAndQuiescent ()) return GF_BUSY;
+  uint32_t expected = FreezeUnarmed;
+  if (!__atomic_compare_exchange_n (&gFreezePublication, &expected, FreezeBuilding, false,
+                                    __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+    return expected == FreezeReady ? GF_OK : GF_NOT_READY;
+  // Publish FAILED before every unsuccessful return; never bypass Building/Failed.
   gFreezeGateLock = IOLockAlloc ();
-  if (!gFreezeGateLock) return GF_ERROR;
-  if (gf_core_size () > sizeof (gFreezeCoreStorage)) return GF_ERROR;
+  if (!gFreezeGateLock) { __atomic_store_n (&gFreezePublication, FreezeFailed, __ATOMIC_SEQ_CST); return GF_ERROR; }
+  if (gf_core_size () > sizeof (gFreezeCoreStorage) || gf_core_alignment () > 64) { __atomic_store_n (&gFreezePublication, FreezeFailed, __ATOMIC_SEQ_CST); return GF_ERROR; }
   const gf_platform hooks = {
     nullptr,
     freezeGatePlatformLock, freezeGatePlatformUnlock, freezeGatePlatformLatch,
@@ -1748,26 +1784,25 @@ static gf_result freezeGateEnsure (void)
   };
   const gf_result r = gf_init (reinterpret_cast<gf_core *> (gFreezeCoreStorage), &hooks,
                                gFreezeGateEpoch, 1, 0);
-  if (r != GF_OK) return r;
+  if (r != GF_OK) { __atomic_store_n (&gFreezePublication, FreezeFailed, __ATOMIC_SEQ_CST); return r; }
   gFreezeGateCore = reinterpret_cast<gf_core *> (gFreezeCoreStorage);
-  gFreezeCoreReady = true;
+  __atomic_store_n (&gFreezePublication, FreezeReady, __ATOMIC_SEQ_CST);
   return GF_OK;
 }
 
 // Private coordinator callbacks: bounded, no UFS logging (r6 contract). dirty_flush is a draft-A no-op
 // (RamBlock participant deferred); host_sync drives the real SYNCHRONIZE CACHE through the public throat on
-// the trusted coordinator thread (freezeGateAdmit returns GF_CONTEXT via the private bypass, so the flush is
-// sink work, not a new admission); inspect collects the five evidence bits (NO_RETAINED_DMA rides
-// inflight == 0: the data buffer is one static DMA window, nothing is dynamically retained).
+// the trusted coordinator thread, validating the real sink before and after host lock.
+// inspect deliberately withholds NO_RETAINED_DMA: software inflight is not DMA retirement.
 static gf_observation freezeGateDirtyFlush (void *, const gf_coordinator_sink *) { return GF_OBS_OK; }
 
-static gf_observation freezeGateHostSync (void *, const gf_coordinator_sink *)
+static gf_observation freezeGateHostSync (void *, const gf_coordinator_sink *sink)
 {
-  gFreezeGatePrivate = true;
-  gFreezeGateCoordinator = (uint64_t) thread_tid (current_thread ());
+  if (!sink || gf_coordinator_validate (gFreezeGateCore, *sink) != GF_OK) return GF_OBS_ERROR;
+  gFreezePrivateSink = *sink;
+  __atomic_store_n (&gFreezeGateCoordinator, (uint64_t) thread_tid (current_thread ()), __ATOMIC_SEQ_CST);
   const IOReturn status = hostSyncCache ();
-  gFreezeGatePrivate = false;
-  gFreezeGateCoordinator = 0;
+  __atomic_store_n (&gFreezeGateCoordinator, uint64_t (0), __ATOMIC_SEQ_CST);
   return status == kIOReturnSuccess ? GF_OBS_OK :
          status == kIOReturnTimeout ? GF_OBS_TIMEOUT : GF_OBS_ERROR;
 }
@@ -1780,7 +1815,7 @@ static gf_observation freezeGateInspect (void *, const gf_coordinator_sink *, ui
   if (!(read32 (gHost.hc, 0x20) & kUfsFatalStatus)) bits |= GF_E_NO_FATAL;
   gf_snapshot snap = {};
   if (gf_snapshot_read (gFreezeGateCore, &snap) == GF_OK && snap.inflight == 0) {
-    bits |= GF_E_NO_HOST_ACTIVE | GF_E_NO_RETAINED_DMA;
+    bits |= GF_E_NO_HOST_ACTIVE; // Physical DMA retirement is unproven: withhold ACK evidence.
   }
   *evidence = bits;
   return GF_OBS_OK;
@@ -1796,17 +1831,17 @@ extern "C" int native_ufs_freeze_arm (void)
 
 extern "C" int native_ufs_freeze_close (void)
 {
-  return (gFreezeCoreReady && gf_close (gFreezeGateCore, gFreezeGateEpoch) == GF_OK) ? 0 : -1;
+  return ((__atomic_load_n (&gFreezePublication, __ATOMIC_SEQ_CST) == FreezeReady) && gf_close (gFreezeGateCore, gFreezeGateEpoch) == GF_OK) ? 0 : -1;
 }
 
 extern "C" int native_ufs_freeze_drained (void)
 {
-  return (gFreezeCoreReady && gf_participant_drained (gFreezeGateCore, gFreezeGateEpoch, 1u) == GF_OK) ? 0 : -1;
+  return ((__atomic_load_n (&gFreezePublication, __ATOMIC_SEQ_CST) == FreezeReady) && gf_participant_drained (gFreezeGateCore, gFreezeGateEpoch, 1u) == GF_OK) ? 0 : -1;
 }
 
 extern "C" int native_ufs_freeze_finish (void)
 {
-  if (!gFreezeCoreReady) return -1;
+  if (!(__atomic_load_n (&gFreezePublication, __ATOMIC_SEQ_CST) == FreezeReady)) return -1;
   gf_coordinator_sink sink = {};
   if (gf_begin_flush (gFreezeGateCore, gFreezeGateEpoch, &sink,
                       (uint64_t) thread_tid (current_thread ())) != GF_OK) return -1;
@@ -1818,12 +1853,12 @@ extern "C" int native_ufs_freeze_finish (void)
 
 extern "C" int native_ufs_freeze_authorized (void)
 {
-  return (gFreezeCoreReady && gf_gpu_authorized (gFreezeGateCore, gFreezeGateEpoch) == GF_OK) ? 0 : -1;
+  return ((__atomic_load_n (&gFreezePublication, __ATOMIC_SEQ_CST) == FreezeReady) && gf_gpu_authorized (gFreezeGateCore, gFreezeGateEpoch) == GF_OK) ? 0 : -1;
 }
 
 extern "C" int native_ufs_freeze_status (void)
 {
-  if (!gFreezeCoreReady) return -1;
+  if (!(__atomic_load_n (&gFreezePublication, __ATOMIC_SEQ_CST) == FreezeReady)) return -1;
   gf_snapshot snap = {};
   if (gf_snapshot_read (gFreezeGateCore, &snap) != GF_OK) return -1;
   return static_cast<int> (snap.phase);
@@ -1832,15 +1867,26 @@ extern "C" int native_ufs_freeze_status (void)
 // Called from the panic path: latches the freeze abort so FROZEN can never be reached from a panicking device.
 extern "C" void native_ufs_freeze_panic_abort (void)
 {
-  if (gFreezeCoreReady) gf_abort_latch (gFreezeGateCore, gFreezeGateEpoch, GF_ERROR);
+  if ((__atomic_load_n (&gFreezePublication, __ATOMIC_SEQ_CST) == FreezeReady)) gf_abort_latch (gFreezeGateCore, gFreezeGateEpoch, GF_ERROR);
 }
 
-// From a panic, before the log writes that keep its message: later host commands no longer wait on the host lock. 1 = the log is open.
+// First panic caller binds the only compatibility logger for this lifetime.
+// IRQ cannot borrow the interrupted thread's identity. Late/closed logs may be lost.
 extern "C" int native_ufs_log_panic (void)
 {
-  gHostPanic = true;
+  if (ml_at_interrupt_context ()) {
+    __atomic_store_n (&gHostPanic, true, __ATOMIC_SEQ_CST);
+    native_ufs_freeze_panic_abort ();
+    return 0;
+  }
+  const uint64_t caller = (uint64_t) thread_tid (current_thread ());
+  uint64_t expected = 0;
+  if (caller) (void)__atomic_compare_exchange_n (&gFreezePanicLogOwner, &expected, caller, false,
+                                                 __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+  __atomic_store_n (&gHostPanic, true, __ATOMIC_SEQ_CST);
   native_ufs_freeze_panic_abort ();
-  return gLogRegionBlocks != 0;
+  return caller && __atomic_load_n (&gFreezePanicLogOwner, __ATOMIC_SEQ_CST) == caller &&
+         !FreezeLegacyEntry::isClosed () && gLogRegionBlocks != 0;
 }
 
 // Re-read the GPT header and entry array and compare their CRCs with what was recorded at root start. 0 = unchanged.

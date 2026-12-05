@@ -1,4 +1,6 @@
-# r7：持久 ownership 与显式入口组合候选
+# r7：持久 ownership 与显式入口组合候选（历史快照）
+
+> **2026-12-05 r8 更新：**用户已明确授权生产修改、commit、push；r7 ownership 已应用生产，并新增单字 legacy-entry closure/activation barrier、收窄 panic 日志调用域。下文“生产未应用/未授权/隔离候选下一步”仅描述 r7 当时状态，不再是当前限制；当前实现、未证边界及接续以 [r8 生产交接](<handoff-2026-12-05-entry-r8.md>)为准。旧补丁和回执保留原字节作历史证据，不覆盖或重新应用。
 
 ## 本轮实际推进
 
