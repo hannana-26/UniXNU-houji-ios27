@@ -1,0 +1,13 @@
+{
+  "base_commit": "3a282fae942f68616c0f744bc263d4c9e4e84f63",
+  "base_sha256": "8b5dd7afea317c2e0edd7f258c12690b71446dcfb0dbb019e9c1eb88973c7073",
+  "candidate_sha256": "999ce40d9590714f43e5cf6e1dd066f38f85449f73dda87a74e0b3dd1c7f3b5f",
+  "patch_sha256": "bc67fcbb8ed589f8bc60fe2806293f8e4a22f6146705d3e9cbeaff78d6cb9cdd",
+  "changed_sites": 2,
+  "production_source_unchanged": true,
+  "apply_check": "PASS",
+  "isolated_apply_byte_comparison": "PASS",
+  "compiled": false,
+  "runtime_tested": false,
+  "scope": "Reject every admission result except GF_OK and existing GF_CONTEXT bypass. Does not authenticate bypass or repair token retirement."
+}
