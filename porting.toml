@@ -75,6 +75,11 @@ schema_version = 1
 # Full start/free extraction, actual SeedDisk/SparseDisk, clang18 ASan/UBSan 33 cases PASS.
 # closeLifecycle/base/registry/locks/hash are shims; no concurrent lifecycle, full TU,
 # target, private flush or DMA evidence. Candidate remains outside production.
+# R7 lifecycle-integrated-r7/attempt-04: actual extracted start/free/stop/close/flush/sync/timer,
+# real SeedDisk/SparseDisk/PersistOverlay, clang18 pthread Werror ASan/UBSan: 33 startup +
+# 4 lifecycle cases PASS. Final-stop first sync failure retains dirty/dirtyBlocks/unflushed;
+# admitted sync drains and late sync rejects; callback thread joins before free.
+# inflight is manual, request/completion/provider/target/full-TU/DMA not proven; candidate isolated.
 # 2026-12-03 全面审计当前索引（文档修正，不是新硬件验收）：
 # 出货r86；r88仅CPUFREQ mode1诊断。Stage A为未提交/未验收源码草稿，
 # 静态脚本、WSL聚合和实际worker mock ASan/UBSan通过，目标编译/设备读数未验证。
