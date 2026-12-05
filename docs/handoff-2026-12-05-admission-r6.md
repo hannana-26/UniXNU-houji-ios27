@@ -12,6 +12,8 @@ write/sync 两入口各一行：旧条件只拒绝 CLOSED/BUSY；新条件仅允
 
 借用的是生产已有admission分支与r5矩阵，不新造队列、不拷贝外板实现。候选保持未arm和panic通道兼容，不把完整生产延期退休草率加入两行补丁。五源/外部作者的既有核查边界沿用[r4](<handoff-2026-12-05-source-closure-r4.md>)与[r5](<handoff-2026-12-05-source-closure-r5.md>)；本轮未实施新子系统、未声称完成其他作者覆盖。
 
+独立只读复核未发现两行条件逻辑问题：它有意拒绝所有非OK/CONTEXT结果（包括未来新增枚举），不只是GF_ERROR；不认证CONTEXT且不解决cleanup/lifecycle。初次提交前 `git diff --cached --check` 发现receipt JSON为CRLF，提交后已识别此格式问题；跟进提交统一LF并重跑检查，故首次检查不应记为PASS。
+
 ## 下一项实际推进
 
 应用前必须把 broad CONTEXT 拆成可证明的 bypass（未初始化、可信协调器、已定义panic策略），并复用r3持久记录而非栈cleanup；否则生产所有权缺口仍在。需要独立证明初始化发布、record acquisition、callback/scheduler边界，panic保留到reset，不清gHostPanic。此草案不是完整安全修复，不挂生产构建、不直接apply生产树。
