@@ -165,10 +165,20 @@ int main(int argc,char**argv) {
   } else if(mode=="panic-irq-owner") {
     irq=true;assert(native_ufs_log_panic()==0&&gFreezePanicLogOwner==0&&gHostPanic);irq=false;cookie=42;assert(native_ufs_log_panic()==1&&gFreezePanicLogOwner==42);cookie=43;assert(native_ufs_log_panic()==0&&gFreezePanicLogOwner==42);
   } else if(mode=="race") {
-    std::atomic<bool> start{false};std::atomic<unsigned> admitted{0};std::vector<std::thread> ts;
-    for(unsigned i=0;i<32;i++)ts.emplace_back([&]{while(!start.load())std::this_thread::yield();for(int j=0;j<1000;j++){FreezeLegacyEntry e;if(e.enter())++admitted;}});
-    start=true;FreezeLegacyEntry::closeAndQuiescent();for(auto&t:ts)t.join();assert(gFreezeEntryState==FreezeEntryBarrier::Closed);assert(freezeGateEnsure()==GF_OK);
-    printf("race admitted=%u final=0x%x\n",admitted.load(),gFreezeEntryState);
+    std::atomic<bool> start{false},release{false};std::atomic<unsigned> admitted{0},arrived{0},denied{0};std::vector<std::thread> ts;
+    for(unsigned i=0;i<32;i++)ts.emplace_back([&]{
+      FreezeLegacyEntry e;assert(e.enter());++admitted;++arrived;
+      while(!start.load())std::this_thread::yield();
+      FreezeLegacyEntry late;assert(!late.enter());++denied;
+      while(!release.load())std::this_thread::yield();
+    });
+    while(arrived.load()!=32)std::this_thread::yield();
+    assert(!FreezeLegacyEntry::closeAndQuiescent());
+    assert(__atomic_load_n(&gFreezeEntryState,__ATOMIC_SEQ_CST)==(FreezeEntryBarrier::Closed|32));
+    assert(freezeGateEnsure()==GF_BUSY&&allocations==0);start=true;
+    while(denied.load()!=32)std::this_thread::yield();release=true;
+    for(auto&t:ts)t.join();assert(admitted==32&&denied==32&&gFreezeEntryState==FreezeEntryBarrier::Closed);assert(freezeGateEnsure()==GF_OK);
+    printf("race admitted=%u denied-after-close=%u final=0x%x\n",admitted.load(),denied.load(),gFreezeEntryState);
   } else if(mode=="owner-nonok") {
     assert(argc>2);admitFault=atoi(argv[2]);auto*c=freshCore();FreezeOwnedCommand o;assert(!o.begin(c));assert(!o.finish());assert(!exits&&!releases&&!gFreezeOwnershipClosed);for(auto&r:gFreezeOwnershipRecords)assert(r.state==0);
   } else if(mode=="owner-capacity") {

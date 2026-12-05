@@ -2225,9 +2225,9 @@ extern "C" int native_ufs_block_authenticates (IOService *provider, const char *
   if (!block) {
     return -1;
   }
-  OSSafeRetain (block);
+  block->retain ();
   bool ok = block->authenticatesVolume (uuid, digest);
-  OSSafeRelease (block);
+  OSSafeReleaseNULL (block);
   return ok ? 1 : 0;
 }
 #endif
