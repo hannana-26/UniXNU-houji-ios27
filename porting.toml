@@ -44,6 +44,10 @@ schema_version = 1
 # Workspace evidence: work/gpu-r10/timer-stop-baseline-01 and timer-stop-regression.py.
 # XNU thread_call.c:1448-1463: canceled pending normal call does not also join running call.
 # Need producer closure before cancel+join outside driver locks; sync/attach/tails remain open.
+# Goal round3 isolated timerClosed candidate: extracted armFlush/flushTimer/closeTimer,
+# clang18 ASan/UBSan Werror 6/6 deterministic shim cases PASS (timer-candidate-test-01).
+# Candidate gates rearm/callback via bitLock and loops cancel_wait outside driver locks.
+# NOT installed in component or production; no full stop/free/attach concurrency or target proof.
 # 2026-12-03 全面审计当前索引（文档修正，不是新硬件验收）：
 # 出货r86；r88仅CPUFREQ mode1诊断。Stage A为未提交/未验收源码草稿，
 # 静态脚本、WSL聚合和实际worker mock ASan/UBSan通过，目标编译/设备读数未验证。
