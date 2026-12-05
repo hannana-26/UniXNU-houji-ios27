@@ -1747,7 +1747,7 @@ static gf_result freezeGateEnsure (void)
     freezeGatePlatformLatchRead, freezeGatePlatformIsIrqOrPanic, freezeGatePlatformThreadCookie
   };
   const gf_result r = gf_init (reinterpret_cast<gf_core *> (gFreezeCoreStorage), &hooks,
-                               gFreezeGateEpoch, 1, 1);
+                               gFreezeGateEpoch, 1, 0);
   if (r != GF_OK) return r;
   gFreezeGateCore = reinterpret_cast<gf_core *> (gFreezeCoreStorage);
   gFreezeCoreReady = true;
