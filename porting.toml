@@ -34,6 +34,8 @@ schema_version = 1
 # Bootstrap compile-record still logs 11 undefined symbols; distinct reference LTO has unresolved symbols.
 # Prelink output is intermediate only: 3 unresolved closure refs, 12 stubbed functions,
 # runtime qualification pending. Not complete release/prelink/runtime/W8/DMA/durability/W9/hardware proof.
+# Device docs-only storage commit 1ccf7acb57025d6eddd7f28c1485950950d84fee;
+# it does not change the production RamBlock gitlink. Existing unrelated dirty paths remain unstaged.
 # 2026-12-03 全面审计当前索引（文档修正，不是新硬件验收）：
 # 出货r86；r88仅CPUFREQ mode1诊断。Stage A为未提交/未验收源码草稿，
 # 静态脚本、WSL聚合和实际worker mock ASan/UBSan通过，目标编译/设备读数未验证。
