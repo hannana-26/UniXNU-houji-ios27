@@ -348,6 +348,15 @@ static IOReturn hostWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const v
     return kIOReturnBadArgument;
   }
   const bool held = hostLock ();
+  if (!held) {
+    gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
+    return kIOReturnNotReady;
+  }
+  if (!gHost.ready || gHost.poisoned || !hostInWindow (lba, blocks)) {
+    hostUnlock (held);
+    gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
+    return kIOReturnNotReady;
+  }
   gRootDiagnostic.lba = lba;
   memcpy (gHost.virt + kDataOffset, src, blocks * 4096U);
   uint8_t cdb[10] = { 0x2a, uint8_t (fua ? 0x08 : 0), uint8_t (lba >> 24), uint8_t (lba >> 16), uint8_t (lba >> 8), uint8_t (lba),
@@ -363,6 +372,15 @@ static IOReturn hostSyncCache (void)
 {
   if (!gHost.ready || (!gStoreOpen && !gLogOpen && !gLogfsOpen && !gMiscWinOpen)) return kIOReturnNotReady;
   const bool held = hostLock ();
+  if (!held) {
+    gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
+    return kIOReturnNotReady;
+  }
+  if (!gHost.ready || gHost.poisoned || (!gStoreOpen && !gLogOpen && !gLogfsOpen && !gMiscWinOpen)) {
+    hostUnlock (held);
+    gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
+    return kIOReturnNotReady;
+  }
   uint8_t cdb[10] = { 0x35 };
   uint32_t scsi = 0;
   IOReturn status = hostScsiDir (0, cdb, 10, 0, 0, 10000000, &scsi);
