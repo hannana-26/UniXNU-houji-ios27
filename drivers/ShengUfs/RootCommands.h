@@ -347,12 +347,35 @@ static IOReturn hostWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const v
   if (!gHost.ready || !src || !blocks || blocks > kDataMax / 4096 || lun != 0 || !hostInWindow (lba, blocks)) {
     return kIOReturnBadArgument;
   }
+  // Freeze gate (round7 single throat; r6 admission before any host lock or DMA/UCD write). GF_CLOSED/GF_BUSY
+  // refuse new medium work; GF_CONTEXT takes the legacy path (panic/IRQ context, coordinator reentry, or the
+  // gate not yet armed), so an unarmed build behaves exactly as before.
+  gf_operation freezeOp = {};
+  const gf_result freezeAdmitted = freezeGateAdmit (&freezeOp);
+  if (freezeAdmitted == GF_CLOSED || freezeAdmitted == GF_BUSY) {
+    gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
+    return kIOReturnNotReady;
+  }
+  const bool freezeTracked = freezeAdmitted == GF_OK;
+  gf_host_lease freezeLease = {};
+  if (freezeTracked && gf_host_enter (gFreezeGateCore, freezeOp, &freezeLease) != GF_OK) {
+    gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
+    return kIOReturnNotReady;
+  }
   const bool held = hostLock ();
   if (!held) {
+    if (freezeTracked) gf_host_exit (gFreezeGateCore, freezeLease);
+    gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
+    return kIOReturnNotReady;
+  }
+  if (freezeTracked && gf_host_validate (gFreezeGateCore, freezeLease) != GF_OK) {
+    gf_host_exit (gFreezeGateCore, freezeLease);
+    hostUnlock (held);
     gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
     return kIOReturnNotReady;
   }
   if (!gHost.ready || gHost.poisoned || !hostInWindow (lba, blocks)) {
+    if (freezeTracked) gf_host_exit (gFreezeGateCore, freezeLease);
     hostUnlock (held);
     gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
     return kIOReturnNotReady;
@@ -363,7 +386,9 @@ static IOReturn hostWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const v
                       0, uint8_t (blocks >> 8), uint8_t (blocks), 0 };
   uint32_t scsi = 0;
   IOReturn status = hostScsiDir (0, cdb, 10, 1, blocks * 4096U, 2000000, &scsi);
+  if (freezeTracked) gf_host_exit (gFreezeGateCore, freezeLease);
   hostUnlock (held);
+  if (freezeTracked) gf_release (gFreezeGateCore, freezeOp);
   return status;
 }
 
@@ -371,12 +396,35 @@ static IOReturn hostWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const v
 static IOReturn hostSyncCache (void)
 {
   if (!gHost.ready || (!gStoreOpen && !gLogOpen && !gLogfsOpen && !gMiscWinOpen)) return kIOReturnNotReady;
+  // Freeze gate, same contract as hostWrite4k. The coordinator's private final sync enters this function on
+  // the trusted coordinator thread while gFreezeGatePrivate is set; freezeGateAdmit then returns GF_CONTEXT
+  // (legacy path) so the flush is protocol-tracked as private work, not as a new admission (r6 sink semantics).
+  gf_operation freezeOp = {};
+  const gf_result freezeAdmitted = freezeGateAdmit (&freezeOp);
+  if (freezeAdmitted == GF_CLOSED || freezeAdmitted == GF_BUSY) {
+    gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
+    return kIOReturnNotReady;
+  }
+  const bool freezeTracked = freezeAdmitted == GF_OK;
+  gf_host_lease freezeLease = {};
+  if (freezeTracked && gf_host_enter (gFreezeGateCore, freezeOp, &freezeLease) != GF_OK) {
+    gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
+    return kIOReturnNotReady;
+  }
   const bool held = hostLock ();
   if (!held) {
+    if (freezeTracked) gf_host_exit (gFreezeGateCore, freezeLease);
+    gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
+    return kIOReturnNotReady;
+  }
+  if (freezeTracked && gf_host_validate (gFreezeGateCore, freezeLease) != GF_OK) {
+    gf_host_exit (gFreezeGateCore, freezeLease);
+    hostUnlock (held);
     gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
     return kIOReturnNotReady;
   }
   if (!gHost.ready || gHost.poisoned || (!gStoreOpen && !gLogOpen && !gLogfsOpen && !gMiscWinOpen)) {
+    if (freezeTracked) gf_host_exit (gFreezeGateCore, freezeLease);
     hostUnlock (held);
     gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
     return kIOReturnNotReady;
@@ -384,7 +432,9 @@ static IOReturn hostSyncCache (void)
   uint8_t cdb[10] = { 0x35 };
   uint32_t scsi = 0;
   IOReturn status = hostScsiDir (0, cdb, 10, 0, 0, 10000000, &scsi);
+  if (freezeTracked) gf_host_exit (gFreezeGateCore, freezeLease);
   hostUnlock (held);
+  if (freezeTracked) gf_release (gFreezeGateCore, freezeOp);
   return status;
 }
 
