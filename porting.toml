@@ -21,7 +21,7 @@ schema_version = 1
 # and :680/:684 deprecated OSSafeRelease under Werror (3 errors). No RamBlock object,
 # archive, or formal final link. Component-only compatibility branch
 # hannana-26/RamBlock gpu-r10-xnu-api SHA e7076836b1adb165cd9a447edfeb4a14d226baff
-# uses ram->retain()/OSSafeReleaseNULL at the same sites. Not gitlinked/built yet;
+# uses ram->retain()/OSSafeReleaseNULL at the same sites. Historical pending status superseded by attempt04;
 # no W8/provider topology, DMA retirement, durability, W9 or hardware claim.
 # attempt04 run47511961900: workflow7095d9229454e053001ad7212ba8862f09e84847,
 # device ac09cceb1e81e9f0639012686b613f9d8b20208c, RamBlock e7076836b1adb165cd9a447edfeb4a14d226baff,
@@ -36,6 +36,14 @@ schema_version = 1
 # runtime qualification pending. Not complete release/prelink/runtime/W8/DMA/durability/W9/hardware proof.
 # Device docs-only storage commit 1ccf7acb57025d6eddd7f28c1485950950d84fee;
 # it does not change the production RamBlock gitlink. Existing unrelated dirty paths remain unstaged.
+# 2026-12-05 timer-stop baseline host regression: WSL clang18.1.3 ASan/UBSan 2/2 PASS.
+# Actual e707683 armFlush/stop methods extracted verbatim: admitted writer rearms after
+# initial cancel; stop returns offline/drained/final-flushed with pending timer still present.
+# Second case models local XNU normal cancel_wait pending+running semantics, NOT real XNU execution.
+# free() cancels again; pending-only evidence does NOT prove UAF. No lifecycle fix/target rerun.
+# Workspace evidence: work/gpu-r10/timer-stop-baseline-01 and timer-stop-regression.py.
+# XNU thread_call.c:1448-1463: canceled pending normal call does not also join running call.
+# Need producer closure before cancel+join outside driver locks; sync/attach/tails remain open.
 # 2026-12-03 全面审计当前索引（文档修正，不是新硬件验收）：
 # 出货r86；r88仅CPUFREQ mode1诊断。Stage A为未提交/未验收源码草稿，
 # 静态脚本、WSL聚合和实际worker mock ASan/UBSan通过，目标编译/设备读数未验证。
