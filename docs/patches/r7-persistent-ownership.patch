@@ -1,0 +1,533 @@
+--- /dev/null
++++ b/drivers/ShengUfs/FreezeOwnership.h
+@@ -0,0 +1,216 @@
++// Isolated GPU ownership candidate only; include after freeze_adapter.h/platform_atomic.h.
++// No production integration, drain worker, allocator, scheduler, or canFree claim.
++#pragma once
++
++#include "freeze_adapter.h"
++#include "platform_atomic.h"
++
++#include <stdint.h>
++#include <stddef.h>
++
++#if defined(__cplusplus)
++static_assert(__atomic_always_lock_free(sizeof(uint32_t), nullptr),
++              "ownership state requires lock-free 32-bit compiler atomics");
++static_assert(sizeof(uint32_t) == 4, "ownership state ABI requires 32-bit word");
++#endif
++
++// POD-only process-lifetime storage. Its owner must keep both this pool and the
++// referenced gf_core alive; do not reset/reinitialize or free/reuse either.
++struct FreezeOwnershipRecord {
++  uint32_t state; // 0 Free, 1 Reserved, 2 Live, 3 Retained
++  gf_core *core;
++  gf_operation operation;
++  gf_host_lease lease;
++  uint32_t hasOperation;
++  uint32_t hasLease;
++};
++
++struct FreezeOwnershipPool {
++  static constexpr uint32_t Capacity = 8;
++  static constexpr uint32_t Free = 0;
++  static constexpr uint32_t Reserved = 1;
++  static constexpr uint32_t Live = 2;
++  static constexpr uint32_t Retained = 3;
++};
++
++// Per-translation-unit POD zero-initialized static data; no constructors,
++// std::atomic, dynamic allocation, or destructor-based pool/core reclamation.
++// Integration must include this once in the sole command-path translation unit;
++// this is not a process-wide registry or a cross-TU shared pool.
++static FreezeOwnershipRecord gFreezeOwnershipRecords[FreezeOwnershipPool::Capacity] = {};
++static uint32_t gFreezeOwnershipClosed = 0;
++
++// THREAD CONTRACT: one synchronous, non-reentrant owner only; never share this
++// scope across threads. All destructor exits must also occur after hostUnlock.
++// No async cancellation/longjmp/exception may skip the caller's unlock sequence.
++class FreezeOwnedCommand {
++public:
++  FreezeOwnedCommand() = default;
++  ~FreezeOwnedCommand() { (void)finish(); }
++
++  FreezeOwnedCommand(const FreezeOwnedCommand &) = delete;
++  FreezeOwnedCommand &operator=(const FreezeOwnedCommand &) = delete;
++  FreezeOwnedCommand(FreezeOwnedCommand &&) = delete;
++  FreezeOwnedCommand &operator=(FreezeOwnedCommand &&) = delete;
++
++  // Reserve capacity before protocol admission. This scope represents only a
++  // normal-thread GF_OK-owned operation; GF_CONTEXT bypass belongs to caller.
++  bool begin(gf_core *core) {
++    if (started_ || done_) return false;
++    if (!core || loadClosed()) {
++      done_ = true;
++      result_ = false;
++      return false;
++    }
++
++    FreezeOwnershipRecord *record = nullptr;
++    for (uint32_t i = 0; i < FreezeOwnershipPool::Capacity; ++i) {
++      uint32_t expected = FreezeOwnershipPool::Free;
++      if (__atomic_compare_exchange_n(&gFreezeOwnershipRecords[i].state,
++                                      &expected, FreezeOwnershipPool::Reserved,
++                                      false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
++        record = &gFreezeOwnershipRecords[i];
++        break;
++      }
++    }
++    if (!record) {
++      done_ = true;
++      result_ = false;
++      return false; // bounded backpressure; never fall through untracked
++    }
++
++    record_ = record;
++    record->core = core;
++    record->operation = {};
++    record->lease = {};
++    record->hasOperation = 0;
++    record->hasLease = 0;
++    started_ = true;
++
++    if (loadClosed()) {
++      releaseUnownedReservation();
++      return false;
++    }
++
++    const gf_result admitted = gf_admit(core, &record->operation);
++    if (admitted != GF_OK) {
++      // This API's non-OK admission contract creates no operation token.
++      releaseUnownedReservation();
++      return false;
++    }
++
++    record->hasOperation = 1;
++    storeState(record, FreezeOwnershipPool::Live);
++    if (loadClosed()) {
++      closePool();
++      (void)finish();
++      return false;
++    }
++
++    const gf_result entered = gf_host_enter(core, record->operation, &record->lease);
++    if (entered != GF_OK) {
++      // No successful enter means no lease ownership was established. Preserve
++      // the admitted operation for normal-thread finish or permanent retention.
++      closePool();
++      (void)finish();
++      return false;
++    }
++    record->hasLease = 1;
++
++    if (loadClosed()) {
++      closePool();
++      (void)finish();
++      return false;
++    }
++    return true;
++  }
++
++  // Caller must hold the actual host lock before this check, and must perform
++  // no host/DMA/UCD access unless it returns true. This is a point check only.
++  bool allowedLocked() const {
++    if (!record_ || done_ || !recordHasOperation() || !recordHasLease() || loadClosed()) return false;
++    return gf_host_validate(record_->core, record_->lease) == GF_OK && !loadClosed();
++  }
++
++  // Caller must release the actual host lock before calling finish().
++  // Retirement order is host_exit then gf_release; any non-OK preserves exact
++  // ownership in Retained and permanently closes admission. Idempotent.
++  bool finish() {
++    if (done_) return result_;
++    if (!record_) {
++      done_ = true;
++      result_ = !started_;
++      return result_;
++    }
++
++    if (!recordHasOperation()) {
++      closePool();
++      storeState(record_, FreezeOwnershipPool::Retained);
++      done_ = true;
++      result_ = false;
++      return false;
++    }
++
++    if (recordHasLease()) {
++      const gf_result exited = gf_host_exit(record_->core, record_->lease);
++      if (exited != GF_OK) {
++        retainAndClose();
++        done_ = true;
++        result_ = false;
++        return false;
++      }
++      record_->hasLease = 0;
++      record_->lease = {};
++    }
++
++    const gf_result released = gf_release(record_->core, record_->operation);
++    if (released != GF_OK) {
++      retainAndClose();
++      done_ = true;
++      result_ = false;
++      return false;
++    }
++
++    record_->hasOperation = 0;
++    record_->operation = {};
++    record_->core = nullptr;
++    storeState(record_, FreezeOwnershipPool::Free); // final record access by this owner
++    record_ = nullptr;
++    done_ = true;
++    result_ = true;
++    return true;
++  }
++
++private:
++  FreezeOwnershipRecord *record_ = nullptr;
++  bool started_ = false;
++  bool done_ = false;
++  bool result_ = false;
++
++  static uint32_t loadClosed() {
++    return __atomic_load_n(&gFreezeOwnershipClosed, __ATOMIC_SEQ_CST);
++  }
++  static void closePool() {
++    __atomic_store_n(&gFreezeOwnershipClosed, 1U, __ATOMIC_SEQ_CST);
++  }
++  static void storeState(FreezeOwnershipRecord *record, uint32_t state) {
++    __atomic_store_n(&record->state, state, __ATOMIC_SEQ_CST);
++  }
++  // Only this live scope reads/writes payload. Retained has no reader/worker;
++  // observing state does not authorize concurrent payload inspection or reuse.
++  bool recordHasOperation() const { return record_->hasOperation != 0; }
++  bool recordHasLease() const { return record_->hasLease != 0; }
++  void releaseUnownedReservation() {
++    record_->core = nullptr;
++    record_->hasOperation = 0;
++    record_->hasLease = 0;
++    storeState(record_, FreezeOwnershipPool::Free); // final record access by this owner
++    record_ = nullptr;
++    done_ = true;
++    result_ = false;
++  }
++  void retainAndClose() {
++    closePool();
++    storeState(record_, FreezeOwnershipPool::Retained);
++  }
++};
+--- a/drivers/ShengUfs/NativeUfs.cpp
++++ b/drivers/ShengUfs/NativeUfs.cpp
+@@ -58,23 +58,36 @@
+ #include "platform_atomic.cpp"
+ #include "freeze_adapter.cpp"
+
+-// Gate state shared with the RootCommands.h wiring below (single TU). Uninitialized (gFreezeGateCore == 0) the
+-// gate helper returns GF_CONTEXT and every caller takes the legacy path, so behavior is unchanged until
+-// native_ufs_freeze_arm brings the protocol up. The gate lives only at the write/sync throat (round7); reads
+-// and the panic channel stay outside it.
++// r7 isolated candidate: static POD publication; no unload/reinit contract.
++// OFFLINE ACTIVATION ONLY: caller must first stop/drain ALL legacy entries.
++// Publication does NOT retire a thread that already selected Unarmed bypass.
++// No production binding for this barrier exists: do not deploy or arm online.
++#include "FreezeOwnership.h"
++enum FreezePublication : uint32_t { FreezeUnarmed, FreezeBuilding, FreezeReady, FreezeFailed };
++static uint32_t gFreezePublication = FreezeUnarmed;
+ static gf_core *gFreezeGateCore = nullptr;
+-static volatile uint64_t gFreezeGateCoordinator = 0;
+-static volatile bool gFreezeGatePrivate = false;
+-
+-// GF_OK + *op = admitted; GF_CLOSED/GF_BUSY = the freeze forbids new work; GF_CONTEXT = no protocol on this
+-// path (panic/IRQ context per the r6 platform hook, trusted coordinator reentry, or gate not armed): callers
+-// take the legacy path without protocol bookkeeping.
+-static gf_result freezeGateAdmit (gf_operation *op)
+-{
+-  if (!gFreezeGateCore) return GF_CONTEXT;
+-  if (gFreezeGatePrivate && gFreezeGateCoordinator &&
+-      gFreezeGateCoordinator == (uint64_t) thread_tid (current_thread ())) return GF_CONTEXT;
+-  return gf_admit (gFreezeGateCore, op);
++static uint64_t gFreezeGateCoordinator = 0;
++static gf_coordinator_sink gFreezePrivateSink = {};
++static uint8_t freezeGatePlatformIsIrqOrPanic (void *);
++enum FreezePath { FreezeReject, FreezeTracked, FreezeLegacyUnarmed, FreezeLegacyPanic, FreezePrivate };
++static FreezePath freezeGatePath ()
++{
++  const uint32_t published = __atomic_load_n (&gFreezePublication, __ATOMIC_SEQ_CST);
++  if (published == FreezeUnarmed) return FreezeLegacyUnarmed;
++  if (published != FreezeReady) return FreezeReject;
++  // Existing panic compatibility is explicitly selected BEFORE admission.
++  // A later gf_admit GF_CONTEXT is rejected, never reclassified as bypass.
++  if (freezeGatePlatformIsIrqOrPanic (nullptr)) return FreezeLegacyPanic;
++  const uint64_t owner = __atomic_load_n (&gFreezeGateCoordinator, __ATOMIC_SEQ_CST);
++  if (owner && owner == (uint64_t) thread_tid (current_thread ()))
++    return gf_coordinator_validate (gFreezeGateCore, gFreezePrivateSink) == GF_OK ? FreezePrivate : FreezeReject;
++  return FreezeTracked;
++}
++static bool freezeGatePrivateValid ()
++{
++  return __atomic_load_n (&gFreezeGateCoordinator, __ATOMIC_SEQ_CST) ==
++           (uint64_t) thread_tid (current_thread ()) &&
++         gf_coordinator_validate (gFreezeGateCore, gFreezePrivateSink) == GF_OK;
+ }
+
+ static UfsRootDiagnostics gRootDiagnostic;
+@@ -1714,7 +1727,7 @@
+ static volatile bool gFreezeGateIrqAbort;
+ static const uint64_t gFreezeGateEpoch = 1;
+ static alignas (64) uint8_t gFreezeCoreStorage[2048];
+-static bool gFreezeCoreReady;
++// Readiness is published by gFreezePublication, not a racy bool.
+
+ static void freezeGatePlatformLock (void *) { IOLockLock (gFreezeGateLock); }
+ static void freezeGatePlatformUnlock (void *) { IOLockUnlock (gFreezeGateLock); }
+@@ -1730,17 +1743,18 @@
+ }
+ static uint64_t freezeGatePlatformThreadCookie (void *) { return (uint64_t) thread_tid (current_thread ()); }
+
+-// One-time lazy init on a normal thread; bring-up is single-threaded before any concurrent I/O consumer
+-// (round9), so the claimed/ready pair below never races in practice. No reinit: GF_NOT_READY afterwards.
++// Offline-only initialization after an external legacy-entry close/drain barrier.
++// That barrier is NOT implemented here. CAS publishes storage, not writer quiescence.
+ static gf_result freezeGateEnsure (void)
+ {
+-  static bool claimed = false;
+-  if (gFreezeCoreReady) return GF_OK;
+-  if (claimed) return GF_NOT_READY;
+-  claimed = true;
++  uint32_t expected = FreezeUnarmed;
++  if (!__atomic_compare_exchange_n (&gFreezePublication, &expected, FreezeBuilding, false,
++                                    __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
++    return expected == FreezeReady ? GF_OK : GF_NOT_READY;
++  // Publish FAILED before every unsuccessful return; never bypass Building/Failed.
+   gFreezeGateLock = IOLockAlloc ();
+-  if (!gFreezeGateLock) return GF_ERROR;
+-  if (gf_core_size () > sizeof (gFreezeCoreStorage)) return GF_ERROR;
++  if (!gFreezeGateLock) { __atomic_store_n (&gFreezePublication, FreezeFailed, __ATOMIC_SEQ_CST); return GF_ERROR; }
++  if (gf_core_size () > sizeof (gFreezeCoreStorage) || gf_core_alignment () > 64) { __atomic_store_n (&gFreezePublication, FreezeFailed, __ATOMIC_SEQ_CST); return GF_ERROR; }
+   const gf_platform hooks = {
+     nullptr,
+     freezeGatePlatformLock, freezeGatePlatformUnlock, freezeGatePlatformLatch,
+@@ -1748,26 +1762,25 @@
+   };
+   const gf_result r = gf_init (reinterpret_cast<gf_core *> (gFreezeCoreStorage), &hooks,
+                                gFreezeGateEpoch, 1, 0);
+-  if (r != GF_OK) return r;
++  if (r != GF_OK) { __atomic_store_n (&gFreezePublication, FreezeFailed, __ATOMIC_SEQ_CST); return r; }
+   gFreezeGateCore = reinterpret_cast<gf_core *> (gFreezeCoreStorage);
+-  gFreezeCoreReady = true;
++  __atomic_store_n (&gFreezePublication, FreezeReady, __ATOMIC_SEQ_CST);
+   return GF_OK;
+ }
+
+ // Private coordinator callbacks: bounded, no UFS logging (r6 contract). dirty_flush is a draft-A no-op
+ // (RamBlock participant deferred); host_sync drives the real SYNCHRONIZE CACHE through the public throat on
+-// the trusted coordinator thread (freezeGateAdmit returns GF_CONTEXT via the private bypass, so the flush is
+-// sink work, not a new admission); inspect collects the five evidence bits (NO_RETAINED_DMA rides
+-// inflight == 0: the data buffer is one static DMA window, nothing is dynamically retained).
++// the trusted coordinator thread, validating the real sink before and after host lock.
++// inspect deliberately withholds NO_RETAINED_DMA: software inflight is not DMA retirement.
+ static gf_observation freezeGateDirtyFlush (void *, const gf_coordinator_sink *) { return GF_OBS_OK; }
+
+-static gf_observation freezeGateHostSync (void *, const gf_coordinator_sink *)
+-{
+-  gFreezeGatePrivate = true;
+-  gFreezeGateCoordinator = (uint64_t) thread_tid (current_thread ());
++static gf_observation freezeGateHostSync (void *, const gf_coordinator_sink *sink)
++{
++  if (!sink || gf_coordinator_validate (gFreezeGateCore, *sink) != GF_OK) return GF_OBS_ERROR;
++  gFreezePrivateSink = *sink;
++  __atomic_store_n (&gFreezeGateCoordinator, (uint64_t) thread_tid (current_thread ()), __ATOMIC_SEQ_CST);
+   const IOReturn status = hostSyncCache ();
+-  gFreezeGatePrivate = false;
+-  gFreezeGateCoordinator = 0;
++  __atomic_store_n (&gFreezeGateCoordinator, uint64_t (0), __ATOMIC_SEQ_CST);
+   return status == kIOReturnSuccess ? GF_OBS_OK :
+          status == kIOReturnTimeout ? GF_OBS_TIMEOUT : GF_OBS_ERROR;
+ }
+@@ -1780,7 +1793,7 @@
+   if (!(read32 (gHost.hc, 0x20) & kUfsFatalStatus)) bits |= GF_E_NO_FATAL;
+   gf_snapshot snap = {};
+   if (gf_snapshot_read (gFreezeGateCore, &snap) == GF_OK && snap.inflight == 0) {
+-    bits |= GF_E_NO_HOST_ACTIVE | GF_E_NO_RETAINED_DMA;
++    bits |= GF_E_NO_HOST_ACTIVE; // Physical DMA retirement is unproven: withhold ACK evidence.
+   }
+   *evidence = bits;
+   return GF_OBS_OK;
+@@ -1796,17 +1809,17 @@
+
+ extern "C" int native_ufs_freeze_close (void)
+ {
+-  return (gFreezeCoreReady && gf_close (gFreezeGateCore, gFreezeGateEpoch) == GF_OK) ? 0 : -1;
++  return ((__atomic_load_n (&gFreezePublication, __ATOMIC_SEQ_CST) == FreezeReady) && gf_close (gFreezeGateCore, gFreezeGateEpoch) == GF_OK) ? 0 : -1;
+ }
+
+ extern "C" int native_ufs_freeze_drained (void)
+ {
+-  return (gFreezeCoreReady && gf_participant_drained (gFreezeGateCore, gFreezeGateEpoch, 1u) == GF_OK) ? 0 : -1;
++  return ((__atomic_load_n (&gFreezePublication, __ATOMIC_SEQ_CST) == FreezeReady) && gf_participant_drained (gFreezeGateCore, gFreezeGateEpoch, 1u) == GF_OK) ? 0 : -1;
+ }
+
+ extern "C" int native_ufs_freeze_finish (void)
+ {
+-  if (!gFreezeCoreReady) return -1;
++  if (!(__atomic_load_n (&gFreezePublication, __ATOMIC_SEQ_CST) == FreezeReady)) return -1;
+   gf_coordinator_sink sink = {};
+   if (gf_begin_flush (gFreezeGateCore, gFreezeGateEpoch, &sink,
+                       (uint64_t) thread_tid (current_thread ())) != GF_OK) return -1;
+@@ -1818,12 +1831,12 @@
+
+ extern "C" int native_ufs_freeze_authorized (void)
+ {
+-  return (gFreezeCoreReady && gf_gpu_authorized (gFreezeGateCore, gFreezeGateEpoch) == GF_OK) ? 0 : -1;
++  return ((__atomic_load_n (&gFreezePublication, __ATOMIC_SEQ_CST) == FreezeReady) && gf_gpu_authorized (gFreezeGateCore, gFreezeGateEpoch) == GF_OK) ? 0 : -1;
+ }
+
+ extern "C" int native_ufs_freeze_status (void)
+ {
+-  if (!gFreezeCoreReady) return -1;
++  if (!(__atomic_load_n (&gFreezePublication, __ATOMIC_SEQ_CST) == FreezeReady)) return -1;
+   gf_snapshot snap = {};
+   if (gf_snapshot_read (gFreezeGateCore, &snap) != GF_OK) return -1;
+   return static_cast<int> (snap.phase);
+@@ -1832,7 +1845,7 @@
+ // Called from the panic path: latches the freeze abort so FROZEN can never be reached from a panicking device.
+ extern "C" void native_ufs_freeze_panic_abort (void)
+ {
+-  if (gFreezeCoreReady) gf_abort_latch (gFreezeGateCore, gFreezeGateEpoch, GF_ERROR);
++  if ((__atomic_load_n (&gFreezePublication, __ATOMIC_SEQ_CST) == FreezeReady)) gf_abort_latch (gFreezeGateCore, gFreezeGateEpoch, GF_ERROR);
+ }
+
+ // From a panic, before the log writes that keep its message: later host commands no longer wait on the host lock. 1 = the log is open.
+--- a/drivers/ShengUfs/RootCommands.h
++++ b/drivers/ShengUfs/RootCommands.h
+@@ -341,41 +341,25 @@
+   if (held) IOLockUnlock (gHost.lock);
+ }
+
+-// WRITE(10) of `blocks` 4096-byte blocks from src to lba on LUN 0; the range must lie inside one open window.
++// r7 candidate: persistent credentials; all finish/destructor calls are AFTER hostUnlock.
+ static IOReturn hostWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const void *src, bool fua = false)
+ {
+-  if (!gHost.ready || !src || !blocks || blocks > kDataMax / 4096 || lun != 0 || !hostInWindow (lba, blocks)) {
++  if (!gHost.ready || !src || !blocks || blocks > kDataMax / 4096 || lun != 0 || !hostInWindow (lba, blocks))
+     return kIOReturnBadArgument;
+-  }
+-  // Freeze gate (round7 single throat; r6 admission before any host lock or DMA/UCD write). GF_CLOSED/GF_BUSY
+-  // refuse new medium work; GF_CONTEXT takes the legacy path (panic/IRQ context, coordinator reentry, or the
+-  // gate not yet armed), so an unarmed build behaves exactly as before.
+-  gf_operation freezeOp = {};
+-  const gf_result freezeAdmitted = freezeGateAdmit (&freezeOp);
+-  if (freezeAdmitted == GF_CLOSED || freezeAdmitted == GF_BUSY) {
+-    gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
+-    return kIOReturnNotReady;
+-  }
+-  const bool freezeTracked = freezeAdmitted == GF_OK;
+-  gf_host_lease freezeLease = {};
+-  if (freezeTracked && gf_host_enter (gFreezeGateCore, freezeOp, &freezeLease) != GF_OK) {
++  const FreezePath path = freezeGatePath ();
++  FreezeOwnedCommand owned;
++  if (path == FreezeReject || (path == FreezeTracked && !owned.begin (gFreezeGateCore))) {
+     gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
+     return kIOReturnNotReady;
+   }
+   const bool held = hostLock ();
+   if (!held) {
+-    if (freezeTracked) gf_host_exit (gFreezeGateCore, freezeLease);
+-    gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
+-    return kIOReturnNotReady;
+-  }
+-  if (freezeTracked && gf_host_validate (gFreezeGateCore, freezeLease) != GF_OK) {
+-    gf_host_exit (gFreezeGateCore, freezeLease);
+-    hostUnlock (held);
+-    gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
+-    return kIOReturnNotReady;
+-  }
+-  if (!gHost.ready || gHost.poisoned || !hostInWindow (lba, blocks)) {
+-    if (freezeTracked) gf_host_exit (gFreezeGateCore, freezeLease);
++    gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
++    return kIOReturnNotReady;
++  }
++  if ((path == FreezeTracked && !owned.allowedLocked ()) ||
++      (path == FreezePrivate && !freezeGatePrivateValid ()) ||
++      !gHost.ready || gHost.poisoned || !hostInWindow (lba, blocks)) {
+     hostUnlock (held);
+     gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
+     return kIOReturnNotReady;
+@@ -385,56 +369,39 @@
+   uint8_t cdb[10] = { 0x2a, uint8_t (fua ? 0x08 : 0), uint8_t (lba >> 24), uint8_t (lba >> 16), uint8_t (lba >> 8), uint8_t (lba),
+                       0, uint8_t (blocks >> 8), uint8_t (blocks), 0 };
+   uint32_t scsi = 0;
+-  IOReturn status = hostScsiDir (0, cdb, 10, 1, blocks * 4096U, 2000000, &scsi);
+-  if (freezeTracked) gf_host_exit (gFreezeGateCore, freezeLease);
++  const IOReturn status = hostScsiDir (0, cdb, 10, 1, blocks * 4096U, 2000000, &scsi);
+   hostUnlock (held);
+-  if (freezeTracked) gf_release (gFreezeGateCore, freezeOp);
+-  return status;
+-}
+-
+-// SYNCHRONIZE CACHE(10) for the whole LUN: everything written so far is on the medium when this returns.
++  const bool retired = owned.finish ();
++  if (status == kIOReturnSuccess && !retired) gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
++  return status != kIOReturnSuccess ? status : retired ? status : kIOReturnNotReady;
++}
++
+ static IOReturn hostSyncCache (void)
+ {
+   if (!gHost.ready || (!gStoreOpen && !gLogOpen && !gLogfsOpen && !gMiscWinOpen)) return kIOReturnNotReady;
+-  // Freeze gate, same contract as hostWrite4k. The coordinator's private final sync enters this function on
+-  // the trusted coordinator thread while gFreezeGatePrivate is set; freezeGateAdmit then returns GF_CONTEXT
+-  // (legacy path) so the flush is protocol-tracked as private work, not as a new admission (r6 sink semantics).
+-  gf_operation freezeOp = {};
+-  const gf_result freezeAdmitted = freezeGateAdmit (&freezeOp);
+-  if (freezeAdmitted == GF_CLOSED || freezeAdmitted == GF_BUSY) {
+-    gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
+-    return kIOReturnNotReady;
+-  }
+-  const bool freezeTracked = freezeAdmitted == GF_OK;
+-  gf_host_lease freezeLease = {};
+-  if (freezeTracked && gf_host_enter (gFreezeGateCore, freezeOp, &freezeLease) != GF_OK) {
++  const FreezePath path = freezeGatePath ();
++  FreezeOwnedCommand owned;
++  if (path == FreezeReject || (path == FreezeTracked && !owned.begin (gFreezeGateCore))) {
+     gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
+     return kIOReturnNotReady;
+   }
+   const bool held = hostLock ();
+   if (!held) {
+-    if (freezeTracked) gf_host_exit (gFreezeGateCore, freezeLease);
+-    gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
+-    return kIOReturnNotReady;
+-  }
+-  if (freezeTracked && gf_host_validate (gFreezeGateCore, freezeLease) != GF_OK) {
+-    gf_host_exit (gFreezeGateCore, freezeLease);
+-    hostUnlock (held);
+-    gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
+-    return kIOReturnNotReady;
+-  }
+-  if (!gHost.ready || gHost.poisoned || (!gStoreOpen && !gLogOpen && !gLogfsOpen && !gMiscWinOpen)) {
+-    if (freezeTracked) gf_host_exit (gFreezeGateCore, freezeLease);
++    gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
++    return kIOReturnNotReady;
++  }
++  if ((path == FreezeTracked && !owned.allowedLocked ()) ||
++      (path == FreezePrivate && !freezeGatePrivateValid ()) ||
++      !gHost.ready || gHost.poisoned || (!gStoreOpen && !gLogOpen && !gLogfsOpen && !gMiscWinOpen)) {
+     hostUnlock (held);
+     gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
+     return kIOReturnNotReady;
+   }
+   uint8_t cdb[10] = { 0x35 };
+   uint32_t scsi = 0;
+-  IOReturn status = hostScsiDir (0, cdb, 10, 0, 0, 10000000, &scsi);
+-  if (freezeTracked) gf_host_exit (gFreezeGateCore, freezeLease);
++  const IOReturn status = hostScsiDir (0, cdb, 10, 0, 0, 10000000, &scsi);
+   hostUnlock (held);
+-  if (freezeTracked) gf_release (gFreezeGateCore, freezeOp);
+-  return status;
+-}
+-
++  const bool retired = owned.finish ();
++  if (status == kIOReturnSuccess && !retired) gRootDiagnostic.result = static_cast<uint32_t> (kIOReturnNotReady);
++  return status != kIOReturnSuccess ? status : retired ? status : kIOReturnNotReady;
++}

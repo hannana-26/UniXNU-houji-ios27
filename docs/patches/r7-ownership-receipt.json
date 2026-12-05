@@ -1,0 +1,18 @@
+{
+  "base": "e8a808cdb5a562cd602deaa3b69ecdb019727084",
+  "patch_sha256": "73d8ed1072b295c88540916a0a9b971ba16627c5a7b5e906b28c71b3e8b3cb15",
+  "candidate_sha256": {
+    "drivers/ShengUfs/FreezeOwnership.h": "6ebdae0231a400c66e60991d7b28ab0e43c62b345bcae0fcd283fdbac6cb9587",
+    "drivers/ShengUfs/NativeUfs.cpp": "8e72d984d9430c8b730ea6aaf97997bffd1490175e5ec52f7bdf6d57865cba3e",
+    "drivers/ShengUfs/RootCommands.h": "1c13ee5f985cf77bc2036c18d6718780b515f9f14ddbee99ddbf2f1915a8a679"
+  },
+  "roundtrip_directory": "D:\\yizhishouji\\work\\gpu-ownership-r7\\roundtrip-u80pmtae",
+  "static_apply_check": true,
+  "isolated_apply_byte_match": true,
+  "production_sources_unchanged": true,
+  "compiled": false,
+  "runtime_tested": false,
+  "online_arm_supported": false,
+  "drain_worker_implemented": false,
+  "gpu_ready": false
+}
