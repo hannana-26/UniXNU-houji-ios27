@@ -1,6 +1,8 @@
 /local.toml
 /build/
 /out/
+# Vendor firmware (GPU gen70900 set) and fetched inputs; never committed.
+/.cache/
 __pycache__/
 *.pyc
 .DS_Store

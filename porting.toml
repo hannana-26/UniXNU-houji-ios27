@@ -199,19 +199,16 @@ evidence = [
 ]
 [[area]]
 id = "gpu"
-status = "planned"
-components = []
-paths = ["board.toml"]
-inputs = ["Adreno 750;[payload.runtime] gpu_addon=false,houji GPU addon 未配置"]
-configuration = ["暂未配置:GPU addon/AGX 探针未选"]
-procedure = ["待实现"]
-findings = ["信任包只含原始 caches,无 GPU addon 成员",
-  "2026-11-26 740→750 差异分析(零上机,全文 docs/gpu-740-vs-750-2026-11-26.md):①houji 为 A750(houji.dts:15676 chipid 0x43051401,compatible gen7-9-1),官方 Adreno740 驱动自述仅覆盖 A740/SM8550;官方 nx769j(红魔9 Pro,SM8650)defconfig 因'GPU stack targets A740 but board has A750'关闭 XNU_NATIVE_ADRENO,meizu21 GPU=planned。②官方驱动 72 文件约 11.9k 行,A740 专属仅 A740HwInit.h(169 行生成表)+Pwrup 寄存器表+Service.cpp 的 SHENG_GMU_* 板级常量+a740_sqe.fw/sheng GMU 固件,约 9 成通用后端;改动面=三块数据表+换固件(推测,gen7_2 与 gen7_9_1 的 GMU/RSC 偏移是否一致未核对)。③nian0114/UniXNU-houji(iOS16)已在 houji 上出 A750 桌面渲染但仍掉帧/紫色/文字异常:仅取官方 5c8c1453 的 31 个后端文件并改造,不用官方上电路径,另自写约 67 文件/9.8k 行 750 自举(GpuGen7Table 取自 OnePlus graphics-kernel gen7_9_1,vendor/Ace5Gmu);其 ABI(v1,maxBuf16,SubmitBatch=method17)与官方当前(v2,maxBuf128,method17=优先级调用)已分叉。④GPU 轮建议=官方通用后端为底+750 自举数据表嫁接+以官方 #310 的 NativeAdrenoABI.h sha256 守卫配对 AdrenoMetal;不整套采用 nian0114 的 iOS16 改造;#315/AdrenoMetal#71 为外部未合并 PR,仅作 ios27 编译注意事项。⑤未确认:750 固件来源、gen7_9_1 寄存器偏移与 740 的逐项一致性、官方 AdrenoMetal 在 iOS 27.0.1 的可用性。顺序仍=先触摸轮(用户 2026-11-26 决定)。",
-  "2026-11-26 09:30 更正(推翻上条⑤中'AdrenoMetal 在 iOS 27.0.1 可用性未确认'):官方 UniXNU-sheng origin/main board.toml 默认 os_profile=ipados-27.0.1-24A446(与我们同 build),components 含 Adreno740+AdrenoMetal,payload.runtime target=ios27;官方 docs/devices/sheng.md GPU=implemented,device 证据 boot 41dcdcce:iconservicesagent 取得 Adreno 740 Metal device 并完成 8 个 command buffer/149 draws(实锤)。iPadOS J820 vs 我们 iOS d94ap 的用户态差异=推测可控。Jelly10086 实际贡献=AdrenoMetal 40 提交(零拷贝纹理/YCbCr/metal2vulkan 对接)+Adreno740 诊断 2 提交+主仓 Turnip 中断等待(git log 实锤)。GPU 路线修订:上半(Metal→AdrenoMetal→metal2vulkan→Turnip→内核 ABI/通用后端)整套借官方;下半(A750 上电/GMU/HFI/寄存器表/固件)借 nian0114+Linux gen7_9_1;Turnip 已认 FD750 0x43051401(Mesa freedreno_devices.py)。"]
-completion = ["GPU 提交完成,Metal 客户端呈现"]
-limits = ["未改代码;零上机前置三项已完成(2026-11-27,docs/gpu-prework-2026-11-27.md:750 自举最小集/寄存器同址/固件来源,SQE 64B 待对版)"]
-next_action = ["2026-11-27 11:15 用户批准上机顺序=多核→内存→调频→GPU(固定文件=修复顺序重议_性价比版_2026-11-27.md §十,2026-11-26 顺序作废);GPU 前置三项并行零上机:读 nian0114 GpuGen7Table/NativeProvider/PowerOnlyHandoff 列 750 自举最小集;核对 gen7_9_1 与官方 A740HwInit 寄存器偏移;确认 a750_sqe/gmu/zap 固件来源;GPU 立项书另须补两条=GPU 内存窗口(我们 dram 窗口 2GiB,nian0114 在 8GiB 机上仍遇 OutOfMemory(Device))与 CPU 依赖(多核先行)",
-  "2026-11-27 GPU 前置三项完成(零上机,全文=docs/gpu-prework-2026-11-27.md,主副本 D:/yizhishouji/GPU轮前置三项_2026-11-27.md):①最小必须集=nian 750 自举实点 81 文件/11,564 行(kernel/overlay/iokit/Kernel/houji-ufs-root/,旧口径 67 件偏小);A 层上电必需约 56 件(5 件逐字节=官方 kit 原文),B 层渲染件官方现行版更强→整块借官方(ABI v2/maxBuf128),nian 只保数据表(OPP/HFI/GpuGen7Table)+测试资产(GpuKnownImage2d)+Coherence 探针;②寄存器=740/750 '门牌号'一致(55 定义换算后 30 项同址命中+17 项在 nian ring/CP 代码同址+PwrupRegs 16/16 同址),官方 A740HwInit 表 0 处被引用=换官方表是空操作,**GpuGen7Table 整块借 nian**(CP_PROTECT 48 项 vs 官方 46 项仅 5 项同值,禁沿用);③固件四件能拿到=linux-firmware gmu_gen70900.bin(78,588B=nian 钉值)/gen70900_aqe.fw(33,176B 一致)/gen70900_zap.mbn(12,088B=lonzzi OEM 同物)/gen70900_sqe.fw(85,364B,nian 钉 85,300 差 64B 待对版);装载槽=构建期嵌入 weak symbol(sheng 模式,bytes+sha 钉死,nian 的 firmware-inputs.json+make-firmware-headers.py 现成),NGPUADD2 GPU addon=用户态容器与内核固件无关不可用;拆轮=GPU-0 上电(A 层嫁接,判据 handoff recheck OK→secure-CX OK→fw_ready/hfi_ready/query_ack)→GPU-1 提交(官方后端 ABI v2+known-image CRC)→GPU-2 Metal(上半全链,判据=拿到 Metal device+≥1 完成缓冲);未确认 8 项+复评触发器 6 条见报告 §4"]
+status = "implemented"
+components = ["Adreno740", "AdrenoMetal"]
+paths = ["board.toml", "package/GpuPowerProbe.cpp", "package/GpuPowerBoard.h", "package/ShengGmuVotes.c", "package/GpuMemoryPool.cpp", "package/GpuPowerBoardTests.c", "scripts/*houji-gpu*", "scripts/*houji-gmu*", "scripts/build-houji-adreno740-kits.py", "scripts/data/adreno-inputs-houji.json", "scripts/apply-houji-component-patches.sh", "patches/components/"]
+inputs = ["Adreno 750v2（chip 0x43051401，dts/houji.dts:15668 起，downstream KGSL 格式）；SMMU 0x3da0000、SID 0/1 与 GMU 5、zap 保留 0x9b09a000/0x2000、cmd-db 0x81c60000 与 sheng 相同。", "gen70900 固件四件（gmu/sqe/zap/aqe）取自本机官方线刷包 OS2.0.215.0.VNCCNXM 的 vendor_a/odm_a，只记大小与 SHA-256（scripts/data/adreno-inputs-houji.json），字节不进 Git。"]
+configuration = ["照搬 sheng（同 24A446）GPU 接入：组件 Adreno740+AdrenoMetal、gpu_addon=true、内核 archives 链；板级代码 sheng c8f92b2 复制后按 A750 改值（GPUCC 0x9800、CX GDSC hw_ctrl 0x9168、PLL0/PLL1、GMU 260 MHz、12 档频表、hwcg 全局握手、ECO 位）。", "引导参数 gpu-power=9 gpu-perf=1 gpu-metal=1 gpu-addon=1，不带 gpu-dcvs：GPU 固定最低档 231 MHz；fb-gpu/fb-bgra/dpu-scanout 不开，显示仍为 GOP CPU present。", "组件补丁 patches/components：Adreno740 SQE 区 0x13000→0x16000（gen70900_sqe.fw 85044 B）；AdrenoMetal 的 iPad QuartzCore 硬编码地址段在 iPhone 上跳过。"]
+procedure = ["按上电/HFI → 有界提交与 fence → Metal 发布的顺序上机，每次单独授权；先只读确认手机状态。"]
+findings = ["2026-12-11 r101：宿主检查通过（GpuPowerBoardTests 22 例、votes A750 夹具、prepare 脚本对 houji.dts 生成值与 nian0114 实机 FDT 16 项一致、组件补丁 git apply --check）。内核与插件尚未在 CI 构建，未上机。"]
+completion = ["GPU 提交完成、映射与 fence 正确、已知图像渲染、SBRendererService 拿到 Metal 设备不再 abort。"]
+limits = ["未验证：A750 secure init（默认关）、RCG HW_CLK_CTRL 位、hwcg 握手、speed bin（默认 bin0）、zap 版本防回滚、IOAcceleratorES 基类在 iPhone kernelcache fa07057b 上的地址。同 SoC 的 NX769J 记录 graphics draw 在 CCU flush 处挂起，为主要风险。"]
+next_action = ["CI 构建（需授权，固件需经私有通道交给 runner）→ 上机第一步只验证 GPU 上电与 fence。"]
 evidence = []
 
 [[area]]

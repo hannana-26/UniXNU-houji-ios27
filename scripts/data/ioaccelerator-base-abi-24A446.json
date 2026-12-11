@@ -1,0 +1,13 @@
+{
+  "kernelcache_sha256": "fa07057bf34f33af1ec26681ad0c87c13e5aaa548a300740eddb0e92876e5f95",
+  "collection_slide": "0x0",
+  "metaclass": "0xfffffff00b952818",
+  "instance_bytes": 136,
+  "virtual_entries": 168,
+  "operational_overrides": [],
+  "metadata_overrides": [0, 1, 7],
+  "protected_compatible_constructor_aliases": ["0xfffffff00a04e610", "0xfffffff00a04e648"],
+  "nondeleting_destructor": "0xfffffff00a04e680",
+  "get_meta_class": "0xfffffff00a04e6f0",
+  "evidence": "iPhone17,2 24A446 kernelcache fa07057b (fileset at its link base 0xfffffff007004000, so the collection slide is 0). IOGPUFamily static initializer 0xfffffff00a0533e8 (in its __mod_init_func) calls OSMetaClass::OSMetaClass (0xfffffff00b24b964 through GOT 0xfffffff00829c580) with x0 = IOAcceleratorES::gMetaClass 0xfffffff00b952818, x1 = \"IOAcceleratorES\" 0xfffffff00799448d, x2 = IOService::gMetaClass 0xfffffff00b794498 (GOT 0xfffffff00829cb88; the kernel constructs it with \"IOService\" at 0xfffffff00b2e2e4c) and w3 = 0x88. vtable 0xfffffff008298490 (+0x10 address point) has 168 entries; only slots 0, 1 (destructors 0xfffffff00a04e688, 0xfffffff00a04e690) and 7 (getMetaClass 0xfffffff00a04e6f0, returns 0xfffffff00b952818) differ from IOService's vtable 0xfffffff007e89620; keys and diversities of all 168 slots equal IOService's. Both constructors call IOService::IOService(const OSMetaClass *) 0xfffffff00b2e3220 (GOT 0xfffffff00829c840) and store the signed vtable (pacda, 0xcda1); the nondeleting destructor tail-calls IOService::~IOService 0xfffffff00b2e3278 (GOT 0xfffffff00829c848). Derived directly from fa07057b (build/r101-gpu-gap/kc-accel); identical to UniXNU-aston scripts/ioaccelerator-base-abi-24A446-d94ap.json (kc-port.py)."
+}

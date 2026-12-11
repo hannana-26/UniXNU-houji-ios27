@@ -1,0 +1,47 @@
+{
+  "comment": "houji (Xiaomi 14, SM8650, Adreno 750 chip 0x43051401) GPU firmware pins. Only sizes and SHA-256 are recorded here; the firmware bytes never enter Git. scripts/stage-houji-gpu-firmware.py copies them into .cache/firmware/houji-gpu/ and checks these pins; build-houji-adreno740-kits.py embeds the files marked embedded. The Linux source pins stay in the UniXNU checkout's scripts/data/adreno-inputs.json (fetch-adreno-inputs.py).",
+  "firmware": {
+    "cache": ".cache/firmware/houji-gpu",
+    "origin": "Xiaomi factory image houji_images_OS2.0.215.0.VNCCNXM_20250918.0000.00_15.0_cn_7a84e7e1ab.tgz: super.img -> vendor_a and odm_a (EROFS) /firmware/",
+    "files": {
+      "qcom/gmu_gen70900.bin": {
+        "source_name": "gmu_gen70900.bin",
+        "partition": "vendor_a:/firmware/gmu_gen70900.bin",
+        "bytes": 78588,
+        "sha256": "9685f62c42543befcaee68d25355e16bf55cdb0d573bddcc9f6633f59eec3f72",
+        "embedded_symbol": "_native_adreno_firmware_image",
+        "required": true
+      },
+      "qcom/gen70900_sqe.fw": {
+        "source_name": "gen70900_sqe.fw",
+        "partition": "vendor_a:/firmware/gen70900_sqe.fw",
+        "bytes": 85044,
+        "sha256": "a739a1ef14e4418c5a1f1e1da444deb71aeeb4a31370ab41a4dddf378ab5683d",
+        "embedded_symbol": "_native_adreno_sqe_firmware_image",
+        "required": true
+      },
+      "qcom/sm8650/houji/gen70900_zap.mbn": {
+        "source_name": "gen70900_zap.mbn",
+        "partition": "odm_a:/firmware/gen70900_zap.mbn",
+        "bytes": 12088,
+        "sha256": "6682a4a2ed5ceced52401485f716bd7fe14a04a11395c1a3ba918d80144108c1",
+        "embedded_symbol": "_native_adreno_zap_image",
+        "required": true,
+        "note": "Xiaomi-signed ZAP of OS2.0.215.0. nian0114 recorded a different build (sha256 ab6035de...931e, same size); TZ anti-rollback may refuse a ZAP older than the phone's current firmware."
+      },
+      "qcom/gen70900_aqe.fw": {
+        "source_name": "gen70900_aqe.fw",
+        "partition": "vendor_a:/firmware/gen70900_aqe.fw",
+        "bytes": 33176,
+        "sha256": "25237c161d727b8ea92b4beb837a31651b44ea78bfc34d95672af8f346a45825",
+        "required": false,
+        "note": "Not embedded: mainline a6xx_catalog.c lists no AQE for 0x43051401 and the host-ring driver path does not load it."
+      }
+    }
+  },
+  "gpu": {
+    "chip_id": "0x43051401",
+    "catalog_family": "ADRENO_7XX_GEN3",
+    "gmu_window_base": "0x3d6a000"
+  }
+}

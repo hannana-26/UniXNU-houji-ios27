@@ -1,0 +1,24 @@
+From: houji GPU port <houji@localhost>
+Subject: [PATCH] gen70900 SQE: widen the SQE region to 0x16000
+
+A750 (houji, chip 0x43051401) loads gen70900_sqe.fw, 85044 bytes; without its
+first dword the CP image is 0x14c30 bytes, more than A740's 0x13000 region, and
+the board refuses the copy. 0x16000 holds both microcodes and keeps the region
+below GpuRingIova. Base: UniXNU/Adreno740 54b41b8 (UniXNU fork gitlink).
+Same change as the nx769j port's gen70900-sqe-size.patch.
+---
+diff --git a/NativeAdrenoGpuContext.h b/NativeAdrenoGpuContext.h
+index 6270cae..e794312 100644
+--- a/NativeAdrenoGpuContext.h
++++ b/NativeAdrenoGpuContext.h
+@@ -27,7 +27,9 @@ enum : uint64_t {
+     GpuClientVaStart=0x100000000
+ };
+ enum : size_t {
+-    GpuSqeBytes=0x13000, GpuRingBytes=0x8000, GpuPageBytes=0x1000,
++    /* The SQE region holds the largest supported microcode without its first dword: a740_sqe.fw needs 0x12670 bytes, A750's
++     * gen70900_sqe.fw 0x14c30. 0x16000 keeps the region below GpuRingIova (0x100000 + 0x16000 < 0x200000). */
++    GpuSqeBytes=0x16000, GpuRingBytes=0x8000, GpuPageBytes=0x1000,
+     /* PREEMPT_RECORD_SIZE(adreno_gpu) = info->preempt_record_size, 4192 KiB where the catalog has none (a6xx_gpu.h); the CP stores
+      * its save area in it, so the size is the firmware's, not ours. */
+     GpuPreemptRecordBytes=4192*1024,

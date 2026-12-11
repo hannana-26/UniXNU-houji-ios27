@@ -1,0 +1,56 @@
+From: houji GPU port <houji@localhost>
+Subject: [PATCH] render server: use the iPadOS 24A446 QuartzCore addresses on an iPad only
+
+The backboardd branch writes three QuartzCore option values, patches the
+framebuffer-format branch and starts a reader thread at fixed addresses of
+iPadOS 27's shared cache (24A446), slid from CARenderServerStart. An iPhone's
+24A446 (houji runs the iPhone17,2 build) is another cache build, so those
+addresses hold unrelated data: the writes would corrupt backboardd's data and
+the reader could fault it. The block now runs when MobileGestalt's DeviceClass
+is "iPad" (sheng keeps today's behaviour) or with metal-qc-patch=1;
+metal-qc-patch=0 turns it off anywhere. When skipped it marks 0x6E00. The
+environment settings before it (CA_DISPLAY_EDR_HEADROOM and the others) stay.
+Base: UniXNU/AdrenoMetal 73d582f (UniXNU fork gitlink).
+---
+diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
+index ffa797d..f0ea0b9 100644
+--- a/NativeAdrenoMetalPlugin.mm
++++ b/NativeAdrenoMetalPlugin.mm
+@@ -140,6 +140,24 @@ static bool bootArgSet(const char *key) {
+     if (!restored) return 0x6E53;
+     return 0x6E42;
+ }
++// The render server's QuartzCore addresses (the stored option values, the framebuffer branch and the diagnostics reader) are those
++// of iPadOS 27's shared cache (24A446). An iPhone's 24A446 is another build of the cache, so the same addresses hold other data there.
++// They are used on an iPad (MobileGestalt DeviceClass), or where metal-qc-patch=1 asks for them; metal-qc-patch=0 turns them off.
++[[maybe_unused]] static bool quartzCoreAddressesApply() {
++    if (bootArgSet("metal-qc-patch=0")) return false;
++    if (bootArgSet("metal-qc-patch=1")) return true;
++    static const bool ipad = [] {
++        void *gestalt = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY | RTLD_LOCAL);
++        using CopyAnswer = CFTypeRef (*)(CFStringRef, CFDictionaryRef);
++        CopyAnswer copy = gestalt ? reinterpret_cast<CopyAnswer>(dlsym(gestalt, "MGCopyAnswer")) : nullptr;
++        CFTypeRef answer = copy ? copy(CFSTR("DeviceClass"), nullptr) : nullptr;
++        const bool result = answer && CFGetTypeID(answer) == CFStringGetTypeID() &&
++            CFStringCompare(static_cast<CFStringRef>(answer), CFSTR("iPad"), 0) == kCFCompareEqualTo;
++        if (answer) CFRelease(answer);
++        return result;
++    }();
++    return ipad;
++}
+ // Every process other than the render server: the same runtime on its own connection, with none of the render server's threads (no
+ // display hand-off, telemetry, benchmark or cache export). Its shader cache lives in its own cache or temp directory.
+ // The reason a client's device failed, as a text line the driver keeps per process (the render server's report row is rewritten every ten seconds):
+@@ -469,8 +487,10 @@ static id deviceForPort(unsigned port) {
+         setenv("CA_FP16_MIN_HEADROOM", "1e30", 1);
+         setenv("CA_ALLOW_EDR_MIRRORING", "0", 1);
+ #if !TARGET_OS_OSX
+-        // The stored option values and the framebuffer branch are addresses of iPadOS 27's QuartzCore (24A446).
+-        if (void *start = dlsym(RTLD_DEFAULT, "CARenderServerStart")) {
++        // The stored option values and the framebuffer branch are addresses of iPadOS 27's QuartzCore (24A446). Elsewhere (an
++        // iPhone) only the environment settings above apply; 0x6E00 marks that the addresses were left alone.
++        if (!quartzCoreAddressesApply()) gpu->mark(0x6E00);
++        else if (void *start = dlsym(RTLD_DEFAULT, "CARenderServerStart")) {
+             const uintptr_t slide = (uintptr_t)ptrauth_strip(start, ptrauth_key_function_pointer) - 0x1846dce88;
+             const float one = 1.0f, never = 1e30f;
+             gpu->mark(writeTask(0x1e7021014 + slide, &one, sizeof one) ? 0x6E01 : 0x6EF1);

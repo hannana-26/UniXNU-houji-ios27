@@ -11,7 +11,9 @@ kit = "sheng"
 os_profile = "ios-27.0.1-24A446"
 
 [components]
-include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "ShengUfs", "RamBlock", "GopFramebuffer", "AppleKeyStoreState"]
+# r101 (2026-12-11, GPU/Metal round, build/r101-gpu-gap/sheng-vs-houji.md): Adreno740 + AdrenoMetal as sheng board.toml:118
+# (same 24A446 build). A750 differences come from the board package and patches/components (SQE window, iPhone QuartzCore).
+include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "ShengUfs", "RamBlock", "GopFramebuffer", "AppleKeyStoreState", "Adreno740", "AdrenoMetal"]
 
 # The iOS root image (SHNGROOT manifest, OS and SystemOS windows, OS.vroot/SystemOS.vroot tables) is flashed over the whole
 # Android "userdata" partition (LUN 0, 4096-byte sectors). ShengUfs matches that GPT name (drivers/ShengUfs/RootLayout.h) and
@@ -37,6 +39,18 @@ archives = [
   "component:ShengUfs",
   "build-sheng-source-storage.py --policy-dir scripts/policies/ios-27.0.1-24A446",
   "component:RamBlock",
+  # r101 (2026-12-11, GPU/Metal round): sheng board.toml:20's GPU chain with houji inputs (build/r101-gpu-gap/impl-scripts-report.md).
+  # The houji scripts emit the same generated headers sheng's kits include (build/sheng-gmu/ShengGmuSource.h, ...): A750 chip
+  # 0x43051401, downstream pwrlevel bin 0 (HOUJI_GPU_PWRLEVELS overrides), gen70900 firmware pinned in
+  # scripts/data/adreno-inputs-houji.json and staged outside Git (.cache/firmware/houji-gpu).
+  "component:Adreno740",
+  "fetch-adreno-inputs.py",
+  "stage-houji-gpu-firmware.py",
+  "prepare-houji-gmu.py",
+  "prepare-houji-gpu-smmu.py",
+  "prepare-houji-gmu-votes.py",
+  "build-houji-adreno740-kits.py",
+  "build-adreno740-accelerator.py",
   # r67 (2026-11-25): AppleKeyStore state stand-in (as aston.board.toml:57), built before the display builder links it.
   "component:AppleKeyStoreState",
   # r63 display bring-up (as aston's iOS 27 chain): the board builder binds the owned GOP backend to the
@@ -86,7 +100,9 @@ volume = "HOUJIPAY"
 # (UniXNURamDiskDxe, work/r12patch.py) and takes the size from that sector, so the volume size is free below the 256 MiB window (DarwinBoot
 # reads the addon with a 64 MiB cap, the kernel with 64 MiB, NativeRamBlock.cpp:705; mk76.py keeps mk75's blob <= 0x10000000 assertion).
 # sheng ships 176 MiB with the same firmware loader. The ADT initrd-start/end in [[bootimg.dtb_node]] below are not what the firmware uses here.
-size_mib = 112
+# r101 (2026-12-11): 112 -> 176 MiB for the Metal plugin addon (Turnip + metal2vulkan, ~12-22 MiB by the nx769j/macOS
+# references) on top of r91's 100.9 MB; sheng ships 176 MiB with the same firmware loader. Still below the 256 MiB window.
+size_mib = 176
 loader = "firmware"
 # Signed 544-byte VerifiedRoot headers of the iPhone17,2 24A446 OS/SystemOS windows (aston's owner-signed policies, same images).
 root_policies = "{tree}/build/sheng-source-storage/root-policies.bin"
@@ -146,7 +162,9 @@ kernel_args = ["-v", "serial=3", "debug=0x14e", "kt_fixed_zones=120", "-no_slto_
   # with offline-key-events=1 AND sheng-aks=1 (KeyStoreProbe.cpp). Without it MKBEventsRegister fails, liveactivitiesd traps at every
   # start, chronod and SpringBoard wait on it (official venus.md:405). boot-ui-trace=1 + focus slots put the stacks of the three
   # processes on that chain into the logfs record (sheng BootLog.c/BootProcessProbe.c), so one short read-back explains a failure.
-  "offline-key-events=1", "sheng-aks=1", "boot-ui-trace=1", "boot-ui-focus=liveactivitiesd", "boot-ui-focus3=chronod",
+  # r101 (2026-12-11): boot-ui-focus/boot-ui-focus3 removed (do-not-retry list, handbook §4) to keep the command line under
+  # payload.py's 1000-byte limit with the GPU arguments below.
+  "offline-key-events=1", "sheng-aks=1", "boot-ui-trace=1",
   # r68 (2026-11-25, input round; aston/sheng consumer-side args): the owned virtual HID device (NativeHidInput) starts with
   # offline-hid-input=1 AND offline-hid-home=1 (HidInputProbe.cpp). buttons=1 starts ButtonProbe (sheng's PMIC keys: power,
   # volume down = PON resin IRQ 6, volume up = pm8550@1 GPIO 6 = peripheral 0x8d00 - all three verified against dts/houji.dts:
@@ -158,7 +176,9 @@ kernel_args = ["-v", "serial=3", "debug=0x14e", "kt_fixed_zones=120", "-no_slto_
   # press mechanism works; the single press (count=1) fired ~20 s after the first presented frames - the Setup flash already
   # presents - and was likely spent before the lock screen appeared. The existing knobs widen it: 8 presses every 30 s cover
   # ~4 minutes after arming, so one lands while the lock screen is up.
-  "offline-hid-input=1", "offline-hid-home=1", "offline-hid-auto-home=20", "offline-hid-auto-home-count=8", "offline-hid-auto-home-interval=30", "buttons=1",
+  # r101 (2026-12-11): the three offline-hid-auto-home* arguments removed; touch input (r71+) replaced the unattended Home
+  # presses, and guessing their timing is on the do-not-retry list (handbook §4).
+  "offline-hid-input=1", "offline-hid-home=1", "buttons=1",
    # r71 (2026-11-26, touch round, kernel driver): offline-touch=1 starts the houji S3910 worker (TouchProbe.cpp:
    # lonzzi's GPIO bit-bang SPI protocol layer verbatim + sheng's shell) from the late probe, AFTER the firmware's
    # PrepareTouchHandoff already powered the chip (r70: preparation=EFI_SUCCESS on screen, votes retained).
@@ -194,7 +214,17 @@ kernel_args = ["-v", "serial=3", "debug=0x14e", "kt_fixed_zones=120", "-no_slto_
     # asteroids/sirius method prescribe: read the domains first, the load governor (=4) is the next round with its own
     # thermal decision (lonzzi hit 98°C at full tilt). Same argument family sheng-cpufreq-* (aston board.toml:114-116;
     # our board code keeps the sheng-* names, board.toml header comment).
-  "sheng-cpufreq=1"]
+  "sheng-cpufreq=1",
+    # r101 (2026-12-11, GPU/Metal round, build/r101-gpu-gap/sheng-vs-houji.md): sheng board.toml:61's GPU group without
+    # its display members (fb-gpu, fb-bgra, dpu-scanout need the SM8550 DPU; houji keeps the GOP CPU present) and without
+    # gpu-dcvs: gpu-power=9 runs the full board bring-up, gpu-perf=1 votes the lowest level (231 MHz on every houji bin)
+    # and the governor stays off, so the GPU is held at the floor until the thermal phase B round. gpu-metal=1 publishes
+    # the accelerator (MetalPluginName NativeAdrenoMetal) and gpu-addon=1 lets the kernel stage the plugin addon.
+    # Temperature read-back (r98b thermal=1 thermal-ms=1000) travels with the same CI patch stack as before.
+  "gpu-power=9", "gpu-perf=1", "gpu-metal=1", "gpu-addon=1",
+    # r98 (2026-12-09) CPU/GPU temperature read-back (package/ThermalProbe.cpp, injected with the r98b patch stack): read-only
+    # TSENS sampling once a second; carried here because the GPU group above took over the r98b hunk's context line.
+  "thermal=1", "thermal-ms=1000"]
 
 [payload.runtime]
 tool = "scripts/build-boot-runtime.py"
@@ -206,14 +236,20 @@ build = "24A446"
 # these IPSW members, as on aston (board.toml [payload.runtime]); the Data seed itself is provided
 # by scripts/make-houji-data-seed.py through the workflow pre_build (--data-ramdisk).
 trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
-# The trust bundle holds the original caches only; the houji GPU addon is not configured yet.
-gpu_addon = false
+# r101 (2026-12-11): the GPU addon carries the iOS 27 NativeAdrenoMetal plugin (build-boot-runtime.py build_plugin,
+# adreno-metal-plugin27), as sheng's default; AppSync is layered onto the same gpuaddon.bin.
+gpu_addon = true
 # r76 (2026-11-28, backlight B): official AppSync adapter (scripts/appsync/build.py, pinned to the 24A446 originals of installd,
 # backboardd, MobileInstallationHelperService and SpringBoard; as sheng board.toml:82). It rides on an addon file; with
 # gpu_addon=false the fork's build-boot-runtime.py starts it from an empty NGPUADD2 base (P18, build_boot_shims precedent).
 # Original trust modules stay intact; the adapter's runtime hashes are appended (appsync-owner-trust.bundle). The Data seed is
 # untouched (official test-runtime-inputs.py:89-105 asserts that).
 appsync = true
+
+# r101 (2026-12-11): copied verbatim from sheng board.toml:84-86 (iconservicesagent environment on the Metal build).
+[payload.runtime.launchd_job_environment."com.apple.iconservices.iconservicesagent"]
+FORCE_SOFTWARE_RENDERER = "0"
+CI_ENABLE_METAL_GPU = "0"
 
 [payload.adt]
 # T8140 (iPhone17,2 profile chip id 33088). Unverified for this board.

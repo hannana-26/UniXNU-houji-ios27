@@ -524,6 +524,11 @@ extern "C" void native_touch_probe(void);
 // is the C _houji_backlight_start - the definition in HoujiBacklight.cpp carries matching
 // extern "C" linkage (CI 45920620688 linkage-mismatch lesson).
 void houji_backlight_start(IOService *provider);
+// r101 (GPU board port, sheng c8f92b2 LegacyDisplayProbe.cpp:529-530/627-628): the GPU memory pool hand-off (GpuMemoryPool.cpp,
+// houji: only with gpu-pool set) and the staged GPU bring-up (GpuPowerProbe.cpp; nothing runs without gpu-power=<n>, and its
+// thread waits 10 s first). Placed apart from the r98b thermal hook lines below so that patch still applies unchanged.
+void sheng_gpu_pool_probe(void) __attribute__((weak_import));
+void sheng_gpu_power_probe(void);
 // r87 (2026-12-01, work/调频轮第0步_2026-12-01.md): the CPU frequency probe joins the late probe -
 // sheng_cpufreq_probe (package/CpuFreqProbe.cpp, aston's board probe adapted to the SM8650 four-domain
 // EPSS layout) maps the EPSS windows and, on sheng-cpufreq=1 (this round), only reports them through the
@@ -534,6 +539,8 @@ void native_legacy_display_late_probe(void) {
     native_keystore_probe();
     native_hid_input_probe();
     sheng_buttons_probe();
+    if (sheng_gpu_pool_probe) sheng_gpu_pool_probe();
+    sheng_gpu_power_probe();
     native_touch_probe();
     houji_backlight_start(IOService::getResourceService());
     sheng_cpufreq_probe();
