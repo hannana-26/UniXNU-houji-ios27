@@ -560,6 +560,16 @@ run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--global
 input_objects = [hid_late, OUT / 'hid-bindings.o', OUT / 'hid-addresses.o', OUT / 'HidInputProbe.o', OUT / 'ButtonProbe.o', OUT / 'TouchProbe.o', OUT / 'HoujiBacklight.o']
 print(f'HID: {len(hid_bindings)} original IOHIDDevice bindings, vtables {hid_vtables} match the original diversities')
 
+# r101 (2026-12-11, GPU/Metal round): GpuPowerProbe/GpuMemoryPool join the group as in sheng build-gop-legacy-display-27.py:526-533
+# (same include roots); LegacyDisplayProbe calls sheng_gpu_power_probe/sheng_gpu_pool_probe, so without these objects the
+# kernel link fails with both symbols undefined (CI 48791194115). They are appended to the archive below, after the r87/r98b line.
+gpu_objects = []
+for stem, extra in [('GpuMemoryPool', ()),
+                    ('GpuPowerProbe', tuple(x for d in ('drivers/Adreno740', 'kits/ArmSmmu4K', 'kits/AdrenoFirmware', 'kits/AdrenoPM4',
+                                                        'kits/Sm8550Platform') for x in ('-I', str(ROOT / d))))]:
+    compile_cpp(ROOT / 'kits/sheng' / (stem + '.cpp'), OUT / (stem + '.o'), extra)
+    gpu_objects.append(OUT / (stem + '.o'))
+
 archive = OUT / 'libNativeLegacyDisplay.late.a'
 archive.unlink(missing_ok=True)
 run(['xcrun', 'ar', 'rcs', archive, late, OUT / 'original-bindings.o', OUT / 'original-addresses.o', OUT / 'LegacyDisplayProbe.o', OUT / 'LegacyDisplaySupport27.o', OUT / 'HoujiDisplayStandins.o', gop_late,
@@ -573,6 +583,9 @@ sources = [ROOT / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp', ROOT / 'driv
            backlight_source,
            cpufreq_source,
            HID_PATH, ABI_PATH]
+# r101: the GPU board objects (compiled above) go into the same archive; a separate `ar rs` keeps the r87/r98b archive line intact.
+run(['xcrun', 'ar', 'rs', archive] + gpu_objects)
+sources += [ROOT / 'kits/sheng/GpuMemoryPool.cpp', ROOT / 'kits/sheng/GpuPowerProbe.cpp']
 
 
 def source_name(path):

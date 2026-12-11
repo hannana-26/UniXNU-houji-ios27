@@ -20,7 +20,10 @@ CONFIG_XNU_OWNER_UNION_SYSTEMOS=y
 # The reference sheng Data seed UUID (as aston); must equal the volume UUID of the Data seed actually packed.
 CONFIG_XNU_OWNER_DATA_VOLUME_UUID="2A5E9027-D9E1-40F9-983C-41BD3F1994F5"
 # CONFIG_XNU_NATIVE_UFS is not set
-# CONFIG_XNU_NATIVE_ADRENO is not set
+# r101 (2026-12-11, GPU/Metal round): link build/adreno740/libAdreno740.a (build-houji-adreno740-kits.py + build-adreno740-accelerator.py,
+# -force_load in build-xnu-4k-baseline.sh), as sheng_ipados27_defconfig:22. Without it GpuPowerProbe's strong driver references stay
+# undefined (CI 48791194115 failed one step earlier on the missing board probes).
+CONFIG_XNU_NATIVE_ADRENO=y
 # r63 display bring-up (2026-11-24, as sheng/aston): the GOP legacy display provider links
 # build/native-legacy-display/libNativeLegacyDisplay.late.a (build-gop-legacy-display-27.py);
 # bsd_init/IOUserClient call native_legacy_display_probe() under this config (offline-component-load-probes.patch).
