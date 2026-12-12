@@ -2215,7 +2215,7 @@ void gpuOn() {
     g[5] = gdscr;
     native_gpu_power_stage = 0x83;
     // GX on per a7xx_gmu_gx_is_on: GX_HM_GDSC_POWER_OFF (bit 0) and GX_HM_CLK_OFF (bit 1) both clear.
-    const bool gx = g[2] <= 100 && !(g[4] & 3);
+    const bool gx = !g[0] && !g[1] && g[2] >= 1 && g[2] <= 100 && !(g[4] & 3);
     if (gx) {
         g[6] = rd(ShengGmuGpu, kRbbmStatus);
         g[7] = rd(ShengGmuGpu, kGbifHalt);
