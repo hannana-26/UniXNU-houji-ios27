@@ -1838,6 +1838,12 @@ void gpuStart() {
     c[0] = c[6] ? 8 : (c[7] == 0x5e9a740 ? 10 : 9);
     // C10 = the GPU wrote the scratch word through its own 4K context and signalled the fence.
     cpRow(c[0] == 10 ? "ok" : c[6] ? "wto" : "wmiss");
+    // First-power qualification stops here on success OR failure: no secure
+    // transition, IRQ/timer, restart hook, generic service, Metal or governor.
+    if (bootArg("gpu-fence-stop", 0) == 1) {
+        setRow(6, c[0] == 10 ? "FENCE STOP ok" : "FENCE STOP failed");
+        return;
+    }
     // gpu-zap=0 skips the zap/secure-mode step (int-019 bisect: int-017 stalled userspace at the logo, int-018 with
     // the probe off reached the desktop). The CP then stays in secure mode, as in int-016.
     if (c[0] == 10) {

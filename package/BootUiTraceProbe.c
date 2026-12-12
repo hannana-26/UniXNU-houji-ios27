@@ -70,7 +70,14 @@ static struct bt_hotrow hot_draft[BT_ROLES][BT_HOT],hot_published[BT_ROLES][BT_H
 #define BT_TRAPPED 3
 static struct bt_hotrow trap_draft[BT_ROLES][BT_TRAPPED],trap_published[BT_ROLES][BT_TRAPPED];
 static struct bt_hotrow cpu_draft[BT_ROLES][BT_CPU],cpu_published[BT_ROLES][BT_CPU];
-static struct bt_groups draft,published;
+// The capture worker owns this scratch buffer for the rest of the boot. Keep
+// the published snapshot static so UI readers never depend on allocation.
+_Static_assert(sizeof(struct bt_entry)==264,"trace entry ABI");
+_Static_assert(sizeof(struct bt_groups)==33808,"trace group ABI");
+void *IOMallocAligned(vm_size_t,vm_offset_t);
+static struct bt_groups *draft;
+static struct bt_groups published;
+volatile unsigned boot_ui_trace_alloc_failures;
 static unsigned trace_lock;
 static char draft_names[BT_ROLES][32],published_names[BT_ROLES][32];
 static unsigned draft_pid[BT_ROLES],published_pid[BT_ROLES],draft_slide[BT_ROLES],published_slide[BT_ROLES];
@@ -80,8 +87,12 @@ unsigned boot_ui_trace_ready,boot_ui_trace_groups,boot_ui_trace_threads,boot_ui_
 volatile unsigned boot_ui_trace_phase,boot_ui_trace_index;
 
 void boot_ui_trace_begin(void) {
+ // boot_process_busy serializes begin/task/publish; allocate before taking
+ // any task or scheduler lock. Retry next pass on OOM, retaining the old UI.
+ if(!draft)draft=(struct bt_groups *)IOMallocAligned(sizeof(*draft),4096);
+ if(!draft){++boot_ui_trace_alloc_failures;boot_ui_trace_phase=0;return;}
  memset(draft_main,0,sizeof(draft_main));memset(hot_draft,0,sizeof(hot_draft));memset(trap_draft,0,sizeof(trap_draft));memset(cpu_draft,0,sizeof(cpu_draft));
- memset(&draft,0,sizeof(draft));memset(draft_pid,0,sizeof(draft_pid));
+ memset(draft,0,sizeof(*draft));memset(draft_pid,0,sizeof(draft_pid));
  memset(draft_slide,0,sizeof(draft_slide));memset(draft_names,0,sizeof(draft_names));
  draft_busy=0;draft_omitted=0;boot_ui_trace_phase=1;
 }
@@ -98,6 +109,7 @@ static void lookup_peer(struct bt_entry *e,ipc_space_t space) {
  e->peer=ipc_port_get_receiver_task_locked(port,NULL);e->peer_code=(e->regs[1]&1)?0:5;ip_mq_unlock(port);
 }
 void boot_ui_trace_task(task_t task,unsigned index,int pid,const char *name,unsigned slide) {
+ if(!draft)return;
  if(!ml_get_interrupts_enabled()){++draft_busy;return;}
  if(index<1 || index>BT_ROLES)return;
  unsigned role=index-1;
@@ -145,7 +157,7 @@ void boot_ui_trace_task(task_t task,unsigned index,int pid,const char *name,unsi
    }
   }
   if(!samples[i].error)bt_walk(&samples[i],read_user,map);
-  bt_add(&draft,&samples[i]);
+  bt_add(draft,&samples[i]);
  }
  {
   // Rates against the previous snapshot of the same thread; the four hottest of the role are kept with their stacks.
@@ -210,8 +222,9 @@ void boot_ui_trace_task(task_t task,unsigned index,int pid,const char *name,unsi
  vm_map_deallocate(map);boot_ui_trace_phase=1;
 }
 void boot_ui_trace_publish(void) {
+ if(!draft){boot_ui_trace_phase=0;return;}
  if(!__atomic_exchange_n(&trace_lock,1,__ATOMIC_ACQUIRE)) {
-  published=draft;memcpy(published_main,draft_main,sizeof(draft_main));memcpy(hot_published,hot_draft,sizeof(hot_draft));memcpy(trap_published,trap_draft,sizeof(trap_draft));memcpy(cpu_published,cpu_draft,sizeof(cpu_draft));memcpy(published_pid,draft_pid,sizeof(draft_pid));
+  published=*draft;memcpy(published_main,draft_main,sizeof(draft_main));memcpy(hot_published,hot_draft,sizeof(hot_draft));memcpy(trap_published,trap_draft,sizeof(trap_draft));memcpy(cpu_published,cpu_draft,sizeof(cpu_draft));memcpy(published_pid,draft_pid,sizeof(draft_pid));
   memcpy(published_slide,draft_slide,sizeof(draft_slide));memcpy(published_names,draft_names,sizeof(draft_names));
   published_busy=draft_busy;published_omitted=draft_omitted;
   __atomic_store_n(&trace_lock,0,__ATOMIC_RELEASE);
