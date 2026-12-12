@@ -2228,6 +2228,9 @@ void gpuOn() {
     setRow(5, row);
     native_gpu_power_stage = gx ? 0x87 : 0x8f;
     if (gx && mode() >= 9) gpuStart();
+    // gpuStart returns to this caller; fence-only qualification also suppresses
+    // the fallback heartbeat (which writes SQE debug-selector registers).
+    if (bootArg("gpu-fence-stop", 0) == 1) return;
     if (gHeartbeatThread) for (;;) IOSleep(60000);
     heartbeat();
 }
