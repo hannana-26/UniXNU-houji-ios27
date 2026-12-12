@@ -15,9 +15,14 @@
  * device-pager close report (gpupool-device-pager-close.patch, owned by the macos-27.3 xnu-12377.121.6 profile), and
  * the kernel link refuses undefined weak imports. This board file ships a neutral weak definition inside the same
  * archive, so the reference always resolves: the stub refuses every view, NativeAdrenoPublish keeps views untracked
- * (hook != null but the call fails), which is exactly the absent-patch behavior the weak-import guard encodes. */
+ * (hook != null but the call fails), which is exactly the absent-patch behavior the weak-import guard encodes.
+ * r101 attempt-5 fix (CI 48910495135): the definition must also be visibility("hidden") like every other weak
+ * definition in this tree (BootDiagExport.c, BootUiTraceProbe.c, BootSpringBoardProfile.h): a default-visibility
+ * weak symbol is interposable, the linker encodes its GOT entries as chained-fixup binds and prelink rejects the
+ * native kernel with 'Chained fixup imports are not supported'. A hidden weak symbol cannot be overridden, so the
+ * linker emits plain rebases and the fixups table keeps zero imports. */
 #include <mach/kern_return.h>
-__attribute__((weak)) kern_return_t
+__attribute__((weak, visibility("hidden"))) kern_return_t
 iokit_physical_descriptor_close_notify(void *descriptor, void (*handler)(void *), void *context)
 { (void)descriptor; (void)handler; (void)context; return KERN_FAILURE; }
 #define HOUJI_GMU_VOTES_CHIP_ID 0x43051401u
