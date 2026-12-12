@@ -11,6 +11,15 @@
  * derived from houji.dts qcom,gpu-pwrlevel-bins and qcom,gmu-freq-table (scripts, not this file). */
 #include "ShengGmuVotes.h"
 #include "ShengGmuVotesSource.h"
+/* r101 attempt-4 link fix (CI 48905082846): the Adreno archive's NativeAdrenoPublish.o weak-imports the kernel's
+ * device-pager close report (gpupool-device-pager-close.patch, owned by the macos-27.3 xnu-12377.121.6 profile), and
+ * the kernel link refuses undefined weak imports. This board file ships a neutral weak definition inside the same
+ * archive, so the reference always resolves: the stub refuses every view, NativeAdrenoPublish keeps views untracked
+ * (hook != null but the call fails), which is exactly the absent-patch behavior the weak-import guard encodes. */
+#include <mach/kern_return.h>
+__attribute__((weak)) kern_return_t
+iokit_physical_descriptor_close_notify(void *descriptor, void (*handler)(void *), void *context)
+{ (void)descriptor; (void)handler; (void)context; return KERN_FAILURE; }
 #define HOUJI_GMU_VOTES_CHIP_ID 0x43051401u
 #define HOUJI_ACV_PERFMODE (1u << 2)
 #define HOUJI_ACV_PERFMODE_KBPS 10687500u

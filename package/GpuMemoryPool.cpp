@@ -63,8 +63,10 @@ static void addRun(uint64_t base, uint64_t end, IOReturn *last)
 }
 
 // A kernel that adopts the memory outside its window as VM memory (window-outside-memory-adoption.patch) owns these runs: the
-// driver gets none of them and takes its buffer objects from the VM as everything else does.
-extern "C" {extern uint32_t ml_outside_memory_pages __attribute__((weak_import));}
+// driver gets none of them and takes its buffer objects from the VM as everything else does. The patch belongs to the macos-27.3
+// xnu-12377.121.6 profile; this ios-27.0.1 kernel never defines the counter, and the kernel link refuses undefined weak imports
+// (CI 48905082846), so the board file carries a neutral weak definition (0) and the guard below keeps sheng's adoption path off.
+extern "C" {uint32_t ml_outside_memory_pages __attribute__((weak));}
 
 extern "C" void sheng_gpu_pool_probe(void)
 {
