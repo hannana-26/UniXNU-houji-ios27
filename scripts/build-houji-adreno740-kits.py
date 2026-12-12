@@ -75,7 +75,10 @@ local = ROOT / spec['cache']
 embedded = [('_native_adreno_firmware_image', 'qcom/gmu_gen70900.bin'),
             ('_native_adreno_sqe_firmware_image', 'qcom/gen70900_sqe.fw'),
             ('_native_adreno_zap_image', 'qcom/sm8650/houji/gen70900_zap.mbn')]
-assembly = ['.section __DATA_CONST,__const']
+# Firmware is pointer-free read-only data; use the existing __TEXT constant pool.
+# Keep __DATA_CONST for relocatable constants: the 24A446 retained kexts leave
+# only 0x123578 bytes there, shared with the aligned __LASTDATA_CONST page.
+assembly = ['.section __TEXT,__const']
 for label, key in embedded:
     if pins[key].get('embedded_symbol') != label:
         sys.exit('pin table assigns %s to another symbol' % key)
